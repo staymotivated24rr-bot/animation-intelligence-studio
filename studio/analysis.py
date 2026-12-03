@@ -1,13 +1,16 @@
 import json
+import math
 import wave
 from collections import Counter
+from tempfile import TemporaryDirectory
 
 import cv2
 import numpy as np
 
 from . import upstream
 from .bootstrap import PIN
-from .motion import extract_motion, palette_and_layout
+from .hardware import MOTION_WINDOW_SECONDS, SCENE_BATCH_SIZE, cpu_threads
+from .motion import FrameReader, extract_motion, palette_and_layout
 from .store import atomic_json, dump, now, one, path, relative, rows, write
 
 
@@ -46,7 +49,76 @@ def attempt(function, label, fallback):
         return fallback, f"{label} incomplete: {type(error).__name__}: {str(error)[-250:]}"
 
 
+def analysis_windows(beats, preserve=False):
+    """Split long shots for local analysis while keeping their original edit boundaries."""
+    windows = []
+    for source, (start,end) in enumerate(beats):
+        count = 1 if preserve else max(1, math.ceil((end-start)/MOTION_WINDOW_SECONDS))
+        edges = [start + (end-start)*i/count for i in range(count)] + [end]
+        windows.extend({"start":a,"end":b,"source_scene":source,"source_range":[start,end]}
+                       for a,b in zip(edges,edges[1:]))
+    return windows
+
+
+def missing_keyframes(video, keyframes, batch):
+    missing = [(index, item) for index, item in batch
+               if not (keyframes / f"keyframe_{index+1:03}.jpg").is_file()]
+    if missing:
+        with TemporaryDirectory(prefix="studio-keyframes-", dir=keyframes) as staging:
+            extracted = upstream.module("keyframes").extract_keyframes(
+                video, [(item["start"],item["end"]) for _,item in missing], staging
+            )
+            for (index,_),file in zip(missing,extracted):
+                if file.is_file():
+                    file.replace(keyframes / f"keyframe_{index+1:03}.jpg")
+
+
+def process_windows(key, ref, video, directory, windows, audio, progress):
+    from .knowledge import index_scene
+
+    transcript = audio.get("transcript", {}).get("segments", [])
+    keyframes = directory / "keyframes"
+    keyframes.mkdir(exist_ok=True)
+    total_batches = math.ceil(len(windows)/SCENE_BATCH_SIZE)
+    for offset in range(0, len(windows), SCENE_BATCH_SIZE):
+        end_index = offset + SCENE_BATCH_SIZE
+        existing = {row["idx"] for row in rows(
+            "SELECT idx FROM scenes WHERE ref=? AND idx>=? AND idx<?", (key,offset,end_index)
+        )}
+        pending = [(offset+index,item) for index,item in enumerate(windows[offset:end_index])
+                   if offset+index not in existing]
+        if not pending:
+            continue
+        batch_number = offset//SCENE_BATCH_SIZE+1
+        missing_keyframes(video,keyframes,pending)
+        with FrameReader(video) as reader:
+            for index, window in pending:
+                start,end = window["start"],window["end"]
+                sample_dir = directory / "frames" / f"{index:04}"
+                motion = extract_motion(video,start,end,sample_dir,reader=reader)
+                for sample in motion["frames"]:
+                    sample["path"] = relative(sample_dir / sample.pop("name"))
+                image = keyframes / f"keyframe_{index+1:03}.jpg"
+                frame = cv2.imread(str(image)) if image.is_file() else None
+                if frame is None and motion["frames"]:
+                    image = path(motion["frames"][0]["path"])
+                    frame = cv2.imread(str(image))
+                if frame is None:
+                    raise ValueError(f"Analysis window {index+1} has no usable keyframe.")
+                palette, layout = palette_and_layout(frame)
+                overlapping = [{"start":line["start"],"end":line["end"],"text":line["text"]}
+                               for line in transcript if line["start"]<end and line["end"]>start]
+                observations,vector = index_scene(ref,start,end,palette,layout,motion,overlapping)
+                observations["analysis_window"] = window
+                write("INSERT INTO scenes VALUES(?,?,?,?,?,?,?,?)", (
+                    f"{key}-{index:04}",key,index,start,end,relative(image),dump(observations),dump(vector),
+                ))
+                progress(.26 + .62*(index+1)/len(windows),
+                         f"Batch {batch_number}/{total_batches} · analyzed window {index+1}/{len(windows)}")
+
+
 def process_reference(key, progress):
+    cv2.setNumThreads(cpu_threads())
     ref = one("SELECT * FROM refs WHERE id=?", (key,))
     video = path(ref["file"])
     directory = video.parent
@@ -57,16 +129,17 @@ def process_reference(key, progress):
         boundaries = json.loads(checkpoint.read_text(encoding="utf-8"))
     else:
         beats, fps = upstream.scenes(video, meta["duration"])
-        if len(beats) > 1800:
-            raise ValueError("Analysis is capped at 1,800 scenes per reference. Split the video to continue.")
         boundaries = {"beats": beats, "fps": fps or meta["fps"], "commit": PIN["commit"]}
         atomic_json(checkpoint, boundaries)
     beats = boundaries["beats"]
-    progress(0.16, "Extracting scene keyframes")
-    keyframes = directory / "keyframes"
-    expected = [keyframes / f"keyframe_{i+1:03}.jpg" for i in range(len(beats))]
-    if not all(file.is_file() for file in expected):
-        upstream.module("keyframes").extract_keyframes(video, beats, keyframes)
+    checkpoint = directory / "analysis-windows.json"
+    if checkpoint.is_file():
+        windows = json.loads(checkpoint.read_text(encoding="utf-8"))
+    else:
+        # Older partial jobs already use the original shot indices as resume keys.
+        legacy = bool(one("SELECT id FROM scenes WHERE ref=? LIMIT 1",(key,)))
+        windows = analysis_windows(beats,preserve=legacy)
+        atomic_json(checkpoint,windows)
 
     analysis_file = directory / "audio-analysis.json"
     if analysis_file.exists():
@@ -76,34 +149,8 @@ def process_reference(key, progress):
         audio = process_audio(video, directory, meta["audio"])
         atomic_json(analysis_file, audio)
 
-    progress(0.26, "Sampling motion and composition")
-    from .knowledge import index_scene, learn_reference
-
-    for index, ((start, end), image) in enumerate(zip(beats, expected)):
-        scene_id = f"{key}-{index:04}"
-        existing = one("SELECT id FROM scenes WHERE id=?", (scene_id,))
-        if not existing:
-            sample_dir = directory / "frames" / f"{index:04}"
-            motion = extract_motion(video, start, end, sample_dir)
-            for frame in motion["frames"]:
-                frame["path"] = relative(sample_dir / frame.pop("name"))
-            frame = cv2.imread(str(image))
-            if frame is None and motion["frames"]:
-                image = path(motion["frames"][0]["path"])
-                frame = cv2.imread(str(image))
-            if frame is None:
-                raise ValueError(f"Scene {index + 1} has no usable keyframe.")
-            palette, layout = palette_and_layout(frame)
-            overlapping = [
-                {"start": segment["start"], "end": segment["end"], "text": segment["text"]}
-                for segment in audio.get("transcript", {}).get("segments", [])
-                if segment["start"] < end and segment["end"] > start
-            ]
-            observations, vector = index_scene(ref, start, end, palette, layout, motion, overlapping)
-            write("INSERT INTO scenes VALUES(?,?,?,?,?,?,?,?)", (
-                scene_id, key, index, start, end, relative(image), dump(observations), dump(vector),
-            ))
-        progress(0.26 + 0.62 * (index+1) / len(beats), f"Processed scene {index+1} of {len(beats)}")
+    progress(0.26, "Sampling motion and composition in batches")
+    process_windows(key,ref,video,directory,windows,audio,progress)
 
     progress(0.90, "Exporting timeline")
     audio_tracks = {name: path(item) for name, item in audio["stems"].items()}
@@ -128,28 +175,36 @@ def process_reference(key, progress):
         "audio_tracks": {name: file.relative_to(directory).as_posix() for name, file in audio_tracks.items()},
     })
     progress(0.95, "Updating technique candidates")
-    extracted = rows("SELECT * FROM scenes WHERE ref=? ORDER BY idx", (key,))
-    learn_reference(ref, extracted)
+    from .knowledge import learn_reference
+
+    learn_reference(ref)
+    extracted = rows(
+        "SELECT start,end,json_extract(observations,'$.palette') AS palette_json,"
+        "json_extract(observations,'$.motion.speed_p90') AS speed,"
+        "json_extract(observations,'$.composition.luma_contrast') AS contrast FROM scenes WHERE ref=?",
+        (key,),
+    )
     palette_counts = Counter()
     for scene in extracted:
-        for color in scene["observations"]["palette"]:
+        for color in json.loads(scene["palette_json"]):
             palette_counts[color["hex"]] += color["share"] * (scene["end"] - scene["start"])
     profile = {
         "palette": [color for color, _ in palette_counts.most_common(5)],
         "cuts_per_minute": round(max(0, len(beats)-1) / meta["duration"] * 60, 2),
         "median_seconds": round(float(np.median([end-start for start, end in beats])), 2),
         "median_motion_widths_per_second": round(float(np.median(
-            [scene["observations"]["motion"]["speed_p90"] for scene in extracted]
+            [scene["speed"] for scene in extracted]
         )), 4),
         "median_luma_contrast": round(float(np.median(
-            [scene["observations"]["composition"]["luma_contrast"] for scene in extracted]
+            [scene["contrast"] for scene in extracted]
         )), 2),
         "origin": {"name": ref["name"], "reference": key, "sha256": ref["hash"], "commit": PIN["commit"]},
         "status": "Measured palette and cut rhythm",
     }
     write("INSERT OR IGNORE INTO styles VALUES(?,?,?,?)",
           (key, ref["name"].rsplit(".", 1)[0], dump(profile), now()))
-    atomic_json(directory / "report.json", {"audio": audio, "scene_count": len(beats),
+    atomic_json(directory / "report.json", {"audio": audio,"scene_count":len(windows),
+                                           "source_scene_count":len(beats),"batch_size":SCENE_BATCH_SIZE,
                                            "upstream": PIN["commit"], "mode": "local"})
 
 

@@ -68,8 +68,15 @@ def delete_reference(key):
             evidence = item["evidence"]
             if evidence.get("reference") == key:
                 if item["status"] == "approved":
+                    remaining = [example for example in evidence.get("examples", [])
+                                 if example["reference"] != key]
+                    other = {**remaining[0], "examples":remaining,"reference_removed":True,
+                             "references":[ref for ref in evidence.get("references",[]) if ref!=key],
+                             "approved_version":evidence.get("approved_version")} if remaining else {
+                                 "reference_removed":True,
+                             }
                     connection.execute("UPDATE candidates SET evidence=? WHERE id=?",
-                                       (dump({"reference_removed": True}), item["id"]))
+                                       (dump(other), item["id"]))
                 else:
                     remove_folders.append(f"demos/{item['id']}")
                     connection.execute("DELETE FROM candidates WHERE id=?", (item["id"],))
@@ -77,6 +84,11 @@ def delete_reference(key):
                 evidence["similar"] = [match for match in evidence["similar"]
                                        if not match["scene"].startswith(key + "-")]
                 connection.execute("UPDATE candidates SET evidence=? WHERE id=?", (dump(evidence), item["id"]))
+            elif key in evidence.get("references", []):
+                evidence["references"] = [ref for ref in evidence["references"] if ref!=key]
+                evidence["examples"] = [example for example in evidence.get("examples", [])
+                                        if example["reference"] != key]
+                connection.execute("UPDATE candidates SET evidence=? WHERE id=?",(dump(evidence),item["id"]))
         remove_folders.extend(f"datasets/{target}" for target in linked_datasets)
         for item in connection.execute("SELECT id,storyboard FROM generation"):
             storyboard = json.loads(item["storyboard"])

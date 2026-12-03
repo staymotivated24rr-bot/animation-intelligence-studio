@@ -6,7 +6,9 @@ import threading
 import time
 
 from .bootstrap import ROOT
+from .hardware import worker_environment
 from .isolation import windows_job
+from .providers import BILLABLE_JOBS
 from .store import db, decode, now, one, path, write
 
 
@@ -40,7 +42,7 @@ class Runner:
               (now(),))
         # A remote call may already have been billed before an interruption.
         write("UPDATE jobs SET status='failed',stage='Interrupted; new approval required',updated=? "
-              "WHERE status='running' AND kind='gemini'", (now(),))
+              "WHERE status='running' AND kind IN (?,?)", (now(),*BILLABLE_JOBS))
         write("UPDATE jobs SET status='queued',stage='Resuming from checkpoints',updated=? "
               "WHERE status='running'", (now(),))
         self.thread.start()
@@ -79,8 +81,7 @@ class Runner:
     def run(self, job):
         file = path(f"logs/{job['id']}.log")
         file.parent.mkdir(parents=True, exist_ok=True)
-        environment = dict(os.environ, OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="2",
-                           MKL_NUM_THREADS="2", PYTHONUTF8="1")
+        environment = worker_environment()
         with file.open("wb") as log:
             process = subprocess.Popen(
                 [sys.executable, "-m", "studio.work", job["id"]], cwd=ROOT, env=environment,
@@ -95,7 +96,7 @@ class Runner:
                     if current["status"] == "cancelling":
                         return "cancelled", None
                     if self.stop.is_set():
-                        if job["kind"] == "gemini":
+                        if job["kind"] in BILLABLE_JOBS:
                             return "failed", "Provider job interrupted. Request new approval to retry."
                         return "queued", None
                     if time.monotonic() > deadline:

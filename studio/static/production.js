@@ -17,13 +17,13 @@ export async function training() {
     const result = candidate.result;
     const evidence = candidate.evidence;
     const job = jobs.find((item) => item.target === candidate.id);
-    return `<article class="panel"><div class="tilehead"><div><h2>Subject focus</h2><p class="muted small">${escape(evidence.assessment || 'Technique proposal')}</p></div>
+    return `<article class="panel"><div class="tilehead"><div><h2>${escape(candidate.spec.schema===2 ? candidate.spec.description : 'Subject focus')}</h2><p class="muted small">${escape(candidate.family.replaceAll('_',' '))} · ${escape(evidence.assessment || 'Technique proposal')}${evidence.approved_version ? ` · v${evidence.approved_version}` : ''}</p></div>
       ${status(candidate.status,candidate.status === 'tested' ? 'Ready for review' : candidate.status)}</div>
       <div class="stack">
         <p>${escape(candidate.spec.description || 'Parameterized motion adjustment')}</p>
         ${result?.video ? `<div class="split even">${video(result.baseline,'Studio-authored baseline')}${video(result.video,'Candidate demonstration')}</div>` :
           job ? jobRow(job) : ''}
-        ${result?.checks ? `<div>${checkList(result.checks)}${jsonView('Render measurements',result.render)}</div>` : ''}
+        ${result?.checks ? `<div>${checkList(result.checks)}${jsonView('Render measurements',result.render || result.candidate_render)}</div>` : ''}
         <div class="actions">
           ${evidence.scene ? link(`#scenes/${evidence.scene}`,'Inspect reference scene','frames') : ''}
           ${evidence.generation ? link(`#generator/${evidence.generation}`,'Open rated video','play') : ''}
@@ -36,9 +36,12 @@ export async function training() {
   return heading('Training centre','Review motion-derived candidates, verify their demonstrations, and promote checked components.',
     link('#history','Version history','history')) + `
     <div class="stack">
+      ${panel('A. Reference learning',`<p>Index original reference footage and inspect timestamped evidence from the library.</p><div class="actions">${link('#library','Open reference library','library')}</div>`)}
+      <h2>B. Animation capability learning</h2>
       ${candidatesHTML || panel('Technique candidates',empty('training','No candidates to review',
-        'A processed reference with usable motion can produce a focus-motion candidate.',link('#upload','Upload video','upload')))}
-      ${panel('Dataset preparation',`<form data-form="dataset">
+        'Process uploaded footage or extract cinematic techniques from an indexed reference.',link('#upload','Upload video','upload')))}
+      ${panel('C. Neural fine-tuning and dataset preparation',`<form data-form="dataset">
+        <p class="alert">Local video-model training is unverified on this 8 GB GPU. The Studio can prepare rights-approved datasets for an external trainer.</p>
         <p class="muted small">Export captioned clips for an external training workflow. Training and validation clips are grouped by original reference.</p>
         ${scenes.length ? select('Select up to 30 scenes','scenes',scenes.map((scene) =>
           [scene.id,`${scene.name} · Scene ${scene.idx+1} · ${clock(scene.start)}`]),null,'multiple required') : ''}
@@ -77,7 +80,7 @@ export async function primitives(character = false) {
 
 export async function generator(key) {
   if (key) return generation(key);
-  const [runs, profiles, settings] = await Promise.all([api('/generations'),api('/styles'),api('/settings')]);
+  const [runs, profiles, settings, refs] = await Promise.all([api('/generations'),api('/styles'),api('/settings'),api('/references')]);
   const readyManim = settings.renderers.find((renderer) => renderer.renderer === 'manim')?.available;
   return heading('Video generator','Create a lesson storyboard, inspect the eight-second preview, and export the finished animation.') + `
     <div class="split">
@@ -85,6 +88,7 @@ export async function generator(key) {
         <form data-form="generate">
           ${input('Topic','topic','maxlength="180" placeholder="Backtracking search"')}
           <label class="field">Lesson script<textarea name="script" maxlength="12000" placeholder="Optional. Supply your own teaching beats, one per paragraph."></textarea></label>
+          <label class="field">Script file<input type="file" name="script_file" accept=".txt,.md,text/plain"></label>
           <label class="field">PDF source<input type="file" name="document" accept=".pdf"></label>
           <details><summary>Provide storyboard JSON</summary><label class="field">Scene array or exported storyboard<textarea name="storyboard" spellcheck="false"
              placeholder='[{"title":"Follow the path","narration":"Visit each node.","diagram":{"kind":"card","text":"Visit each node"}}]'></textarea></label></details>
@@ -94,6 +98,7 @@ export async function generator(key) {
             ${select('Teaching mode','mode',['first principles','worked example','revision'],'first principles')}
             ${select('Aspect ratio','aspect',[['16:9','16:9 · Landscape'],['9:16','9:16 · Portrait'],['1:1','1:1 · Square']],'16:9')}
             ${select('Output quality','quality',[[480,'480p'],[720,'720p'],[1080,'1080p']],720)}
+            ${select('Frame rate','fps',[[24,'24 fps'],[30,'30 fps'],[60,'60 fps']],30)}
             ${select('Renderer','renderer',[['auto','Auto · Manim preferred'],['native','Local vector renderer'],
               ...(readyManim ? [['manim','Manim'],['mixed','Manim + local vector']] : [])],'auto')}
           </div>
@@ -101,15 +106,32 @@ export async function generator(key) {
             ${input('Narration language','language','required pattern="[a-z]{2,3}(-[A-Za-z]{2,8}){0,2}"', 'en-US')}
             ${profiles.length ? select('Style profiles','styles',profiles.map((profile) => [profile.id,profile.name]),null,'multiple') : ''}
           </div>
+          ${select('Reference conditioning','reference_mode',[['approved','All approved references'],['selected','Selected references'],['none','No reference conditioning']],'approved')}
+          ${refs.length ? select('Reference videos','references',refs.map(ref=>[ref.id,ref.name]),null,'multiple') : ''}
+          <div class="fields three">
+            ${input('Visual strength','visual_strength','type="number" min="0" max="1" step=".05"',.7)}
+            ${input('Motion strength','motion_strength','type="number" min="0" max="1" step=".05"',.7)}
+            ${input('Storytelling strength','story_strength','type="number" min="0" max="1" step=".05"',.7)}
+          </div>
+          <details><summary>Planning and narration</summary>
+          <div class="fields">
+            ${select('Storyboard planner','planner',[['local','Local semantic rules'],['local_model','Installed local Ollama model'],
+              ['gemini','Gemini · approval required']],'local')}
+            ${input('Composition seed','seed','type="number" min="0" max="2147483647"',0)}
+            ${input('Narration speed','narration_speed','type="number" min=".65" max="1.3" step=".05"',1)}
+            <label class="field">Use recorded narration<input type="file" name="recording" accept=".wav,.mp3,.m4a,.ogg"></label>
+          </div>
+          ${input('Optional uploaded-audio scene boundaries in seconds','boundaries','placeholder="0, 6.2, 13.0, 19.4"')}
+          </details>
           <label class="small"><input name="narration" type="checkbox" checked> Generate local narration when an installed voice is available</label>
-          <p class="footline">All outputs use 30 fps. The built-in traces cover six engineering lessons. Other topics can start from a supplied script, PDF, or storyboard.</p>
-          <div class="actions"><button class="button primary">${icon('play')} Generate eight-second preview</button></div>
+          <p class="footline">Review the storyboard before rendering. Approved reference techniques influence cinematic scenes.</p>
+          <div class="actions"><button class="button primary">${icon('play')} Create storyboard</button></div>
         </form>
       </section>
       ${panel('Render history', runs.length ? `<div class="rows">${runs.map((run) =>
         `<a class="row" href="#generator/${escape(run.id)}"><span class="iconbox">${icon('play')}</span>
           <span class="grow"><strong>${escape(run.title)}</strong><small>Knowledge v${run.version} · ${escape(date(run.created))}</small></span>
-          ${status(run.video ? 'done' : 'queued',run.video ? 'Rendered' : run.preview ? 'Preview' : 'Queued')}${icon('chevron')}</a>`).join('')}</div>` :
+          ${status(run.video ? 'done' : 'queued',run.video ? 'Rendered' : run.preview ? 'Preview' : 'Storyboard')}${icon('chevron')}</a>`).join('')}</div>` :
         empty('play','No animations yet','Start with Backtracking search or one of your own lessons.'))}
     </div>`;
 }
@@ -126,15 +148,20 @@ function scoreForm(run) {
 
 async function generation(key) {
   const run = await api(`/generations/${key}`);
+  if (run.pending) {
+    return heading('Gemini storyboard','Track the approved script-planning request.') +
+      panel('Planning job',run.jobs.map(job=>jobRow(job)).join('') + link('#generator','Back to generator','chevron','ghost'));
+  }
   const plan = run.storyboard;
   const stage = run.video ? run.evaluation : run.preview_evaluation;
   const prefix = `renders/${key}/render/`;
-  return heading(run.title,`${plan.duration} seconds · ${plan.aspect} · ${plan.quality}p · Knowledge v${run.version}`,
+  return heading(run.title,`${decimal(plan.duration,1)} seconds · ${plan.aspect} · ${plan.quality}p · ${plan.fps} fps · Knowledge v${run.version}`,
     link(run.benchmark ? '#benchmarks' : '#generator',run.benchmark ? 'Benchmark centre' : 'New animation','chevron','ghost')) + `
     <div class="split">
       <div class="stack">
         ${run.video ? video(run.video,'Full animation') : run.preview ? video(run.preview,'Eight-second preview') :
-          panel('Preview',empty('play','Preview in queue','Rendering progress appears below.'))}
+          panel('Preview',empty('play','Storyboard ready','Inspect individual scenes or render the sequence preview.',
+            action('preview','Render sequence preview',key,'primary','play')))}
         ${run.preview && !run.video ? `<div class="actions">${action('render','Render full animation',key,'primary','play')}</div>` : ''}
         ${run.video ? `<div class="actions">${link(url(run.video),'MP4','download','primary')}
           ${link(url(prefix+'subtitles.srt'),'Subtitles','download')}${link(url(prefix+'storyboard.json'),'Storyboard JSON','download')}
@@ -154,7 +181,18 @@ async function generation(key) {
         ${panel('Storyboard',`<p class="footline">${escape(plan.source)}${plan.learned_candidate ? ' · Approved motion candidate applied' : ''}</p>
           <div class="rows">${plan.scenes.map((scene) => `<div class="row">
             <span class="tag mono">${clock(scene.start)}</span><div class="grow"><strong>${escape(scene.title)}</strong><small>${escape(scene.narration)}</small>
-            <small class="mono">${escape(scene.diagram.kind)} · ${decimal(scene.duration,1)}s · ${escape(scene.transition)}</small></div></div>`).join('')}</div>
+            <small class="mono">${escape(scene.graph ? 'Cinematic' : scene.diagram.kind)} · ${decimal(scene.duration,1)}s · ${escape(scene.transition)}</small>
+            ${scene.techniques?.length ? `<small>${scene.techniques.map(item=>escape(item.control)).join(' · ')}</small>` : ''}
+            <div class="actions">${action('scene-preview','Preview scene',key+':'+scene.ordinal,'ghost','play')}
+              ${scene.graph ? action('scene-regenerate','Regenerate',key+':'+scene.ordinal,'ghost') : ''}</div>
+            ${run.scene_previews?.[scene.ordinal] ? video(run.scene_previews[scene.ordinal], 'Scene preview') : ''}
+            <details><summary>Edit scene</summary><form data-form="scene-edit" data-key="${escape(key)}:${scene.ordinal}">
+              ${input('Scene title','title','required maxlength="100"',scene.title)}
+              ${scene.graph ? `<label class="field">Scene graph JSON<textarea name="graph" spellcheck="false">${escape(JSON.stringify(scene.graph,null,2))}</textarea></label>` : ''}
+              <button class="button">Save revision</button>
+            </form></details>
+            ${scene.techniques?.length ? jsonView('Applied technique evidence',scene.techniques) : ''}
+            </div></div>`).join('')}</div>
           ${jsonView('Motion, camera and timing data',plan.scenes)}`)}
         ${plan.retrieval.length ? panel('Reference matches',plan.retrieval.map((match) => `
           <a class="row" href="#scenes/${escape(match.id)}"><img class="thumb" src="${url(match.image)}" alt="">
@@ -213,6 +251,8 @@ export async function history() {
 
 export async function settings() {
   const data = await api('/settings');
+  const hardware = data.hardware;
+  const memory = hardware?.ram;
   return heading('Settings','Inspect local tools, verify renderers, and manage provider and backup configuration.') + `
     <div class="split">
       <div class="stack">
@@ -220,7 +260,7 @@ export async function settings() {
           ${checkList({'Gemini':data.gemini ? 'Configured · approval required' : 'Not configured',
             'Local Whisper':data.whisper ? 'Model directory configured' : 'Model directory unset',
             'Cartesia': 'Adapter unavailable', 'Model weight training':'External adapter interface only'})}`)}
-        ${panel('Providers',`<p class="small muted">Set credentials as environment variables before starting the Studio. Gemini estimates are approved from the reference page.</p>
+        ${panel('Providers',`<p class="small muted">Set credentials before starting the Studio. Review and approve each Gemini request from the reference page or generator.</p>
           <div class="fact"><small>Gemini configuration</small><code>GEMINI_API_KEY</code>
           <a class="link small" target="_blank" rel="noopener" href="${escape(data.gemini_price)}">Gemini API pricing</a></div>
           <div class="fact"><small>Faster-whisper model directory</small><code>STUDIO_WHISPER_MODEL</code></div>
@@ -237,8 +277,12 @@ export async function settings() {
           <div class="actions">${action('verify', 'Run demonstration',renderer.renderer,'ghost','play')}
             ${renderer.demo ? link(url(renderer.demo),'View verification clip','play') : ''}</div>
         </div>`).join('') + `<p class="footline">Additional adapters pending: ${escape(data.optional_renderers.join(', '))}.</p>`)}
-        ${panel('GPU and upstream',`<div class="fact"><small>Detected NVIDIA GPU</small>
-          <p>${escape(data.gpu.map((device) => `${device.name} · ${device.memory_mib} MiB`).join(', ') || 'No NVIDIA device reported.')}</p></div>
+        ${panel('Hardware and processing',`<p>${escape(data.gpu.map((device) => `${device.name} · ${device.memory_mib} MiB VRAM · compute ${device.compute_capability}`).join(', ') || 'No NVIDIA device reported.')}</p>
+          ${hardware ? checkList({'CUDA driver check':hardware.cuda_driver.initialized ? `Initialized · ${hardware.cuda_driver.version}` : hardware.cuda_driver.error,
+          'System RAM':memory.total_mib ? `${decimal(memory.available_mib/1024,1)} GiB available / ${decimal(memory.total_mib/1024,1)} GiB` : 'Unavailable',
+          'Free workspace disk':`${decimal(hardware.disk_free_mib/1024,1)} GiB`,
+          'CPU threads per stage':hardware.cpu_threads_per_stage,
+          'Reference analysis':`${hardware.scene_batch_size} windows per batch · up to ${hardware.motion_window_seconds}s each`}) : ''}
           <div class="fact"><small>Audited analysis adapter</small><a href="https://github.com/AndrewPopesku/video-reverse-engineering" class="link" target="_blank" rel="noopener">video-reverse-engineering</a>
           <p class="small mono">${escape(data.upstream.commit)}</p></div>`)}
       </div>

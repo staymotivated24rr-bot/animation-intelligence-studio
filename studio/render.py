@@ -5,11 +5,12 @@ import subprocess
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from .bootstrap import ROOT
+from .cinematic import CATALOG, fingerprint
 from .concepts import backtracking
 from .drawing import DEFAULT_THEME
 from .evaluation import inspect_video, semantics
 from .media import probe, run_media, tool
-from .native import dimensions, render_native
+from .native import dimensions, render_frame, render_native
 from .primitives import FOCUS_BASE, SPECS, focus, run_checks
 from .store import atomic_json, dump, one, path, relative, write
 
@@ -134,6 +135,9 @@ def test_candidate(key, progress):
     candidate = one("SELECT * FROM candidates WHERE id=?", (key,))
     if not candidate or candidate["status"] != "proposed":
         return
+    if candidate["spec"].get("schema") == 2:
+        test_cinematic_candidate(candidate, progress)
+        return
     progress(.12, "Testing candidate motion endpoints and foot contact")
     spec = {**FOCUS_BASE, **candidate["spec"]}
     checks = run_checks(spec)
@@ -173,6 +177,65 @@ def test_candidate(key, progress):
           ("tested" if result["passed"] else "failed", dump(result), key))
 
 
+def test_cinematic_candidate(candidate, progress):
+    from copy import deepcopy
+
+    from PIL import ImageChops
+
+    from .planning import build_stage
+    from .techniques import DEFAULTS, FAMILIES
+
+    family = candidate["family"]
+    spec = candidate["spec"]
+    item = FAMILIES[family]
+    asset = {"scientific_visualisation":"terrain", "object_motion":"flow", "shape_transformation":"flow"}.get(family,"tree")
+    intent = "choose" if family=="character_movement" else "condense" if asset=="terrain" else "return"
+    schema=build_stage(asset,intent,1)
+    semantic={"from":0,"to":2} if asset=="terrain" else {"labels":["Inlet","Outlet"]} if asset=="flow" else {
+        "route":["dead","left","junction","right"]
+    }
+    scene={"title":item.label,"chapter":"Capability test","ordinal":2,"start":1.5,"duration":1.5,"frames":45,
+           "narration":"","diagram":{"kind":"object","semantic":semantic},"graph":schema,"controls":DEFAULTS.copy()}
+    before={**deepcopy(scene),"ordinal":1,"title":"Capability baseline","start":0}
+    before["graph"]["transition"]="cut"
+    baseline=deck("Reference technique demonstration",[before,scene],3)
+    modified=deepcopy(baseline)
+    after=modified["scenes"][1]
+    after["controls"][item.control]=spec["value"]
+    if family=="scene_transition":
+        after["graph"]["transition_seconds"]=spec["value"]
+    samples=(.08,.18,.3,.54,.81,1.2)
+    old=render_frame(baseline,before,1.5,480,270)
+    changes=[ImageChops.difference(render_frame(baseline,scene,t,480,270,old),
+                                  render_frame(modified,after,t,480,270,old)).getbbox() is not None for t in samples]
+    checks={"bounded checked-in control":spec["control"]==item.control and item.low<=spec["value"]<=item.high,
+            "changed rendered pixels":any(changes)}
+    if candidate["evidence"].get("feedback"):
+        evidence=candidate["evidence"]
+        checks["feedback adjustment follows requested direction"] = (
+            (spec["value"]-evidence["baseline_value"])*evidence["direction"]>.02
+        )
+    result={"passed":False,"checks":checks}
+    if all(checks.values()):
+        ensure_native(lambda *_:None)
+        directory=path(f"demos/{candidate['id']}")
+        directory.mkdir(parents=True,exist_ok=True)
+        keys=[]
+        for name,plan,shot,start in [("baseline",baseline,scene,.1),("candidate",modified,after,.5)]:
+            file=directory/f"{name}.mp4"
+            pending=file.with_suffix(".working.mp4")
+            clip(plan,shot,45,480,pending,"native",lambda v:progress(start+v*.38,f"Rendering {name} capability"))
+            pending.replace(file)
+            poster(file)
+            evaluation=inspect_video(file,plan,1.5)
+            result[f"{name}_render"]=evaluation
+            keys.append(all(evaluation["checks"].values()))
+        result.update({"passed":all(keys),"baseline":relative(directory/"baseline.mp4"),
+                       "video":relative(directory/"candidate.mp4"),"changed_sample_frames":sum(changes)})
+    write("UPDATE candidates SET status=?,result=? WHERE id=? AND status='proposed'",
+          ("tested" if result["passed"] else "failed",dump(result),candidate["id"]))
+
+
 def timestamp(seconds):
     milliseconds = round(1000*seconds)
     hours, rem = divmod(milliseconds, 3600000)
@@ -183,6 +246,10 @@ def timestamp(seconds):
 
 def choose_renderer(options, scene):
     requested = options["renderer"]
+    if scene.get("graph"):
+        if requested == "manim":
+            raise ValueError("Cinematic scene graphs currently require the verified native renderer.")
+        return "native"
     manim = renderer_status("manim")["available"]
     if requested == "manim" and not manim:
         raise ValueError("Manim requires a successful verification clip. See Settings for its current status.")
@@ -253,18 +320,94 @@ def export_source(directory, plan):
         source.writestr("storyboard.json", dump(plan))
         source.writestr("requirements.txt", "pillow>=11\nimageio-ffmpeg>=0.6\n")
         source.writestr("studio/__init__.py", "")
-        for file in ("native.py", "drawing.py", "primitives.py", "manim_worker.py", "standalone.py"):
+        for file in ("native.py", "drawing.py", "cinematic.py", "primitives.py", "manim_worker.py", "standalone.py"):
             source.write(ROOT/"studio"/file, f"studio/{file}")
+        if plan.get("schema")==2:
+            from .vector_export import svg_frame
+
+            for scene in plan["scenes"]:
+                source.writestr(f"artwork/scene-{scene['ordinal']:02}.svg",svg_frame(plan,scene))
         source.writestr("README.txt", "Install requirements.txt, then run python -m studio.standalone storyboard.json.\n"
                         "This produces silent scene clips. The Studio supplies the assembled and narrated MP4.\n")
     output.with_suffix(".tmp").replace(output)
 
 
+def render_cached(plan, scene, count, quality, output, renderer, progress):
+    if not scene.get("graph"):
+        clip(plan,scene,count,quality,output,renderer,progress)
+        return
+    cache = path(f"renders/_cache/{fingerprint(plan,scene,count,quality,renderer)}.mp4")
+    if not cache.is_file():
+        cache.parent.mkdir(parents=True,exist_ok=True)
+        temporary = cache.with_suffix(".working.mp4")
+        clip(plan,scene,count,quality,temporary,renderer,progress)
+        temporary.replace(cache)
+    os.utime(cache,None)
+    output.unlink(missing_ok=True)
+    try:
+        os.link(cache,output)
+    except OSError:
+        shutil.copyfile(cache,output)
+    prune_clip_cache(cache.parent, keep=cache)
+
+
+def prune_clip_cache(directory, keep, budget=1024**3):
+    files = []
+    for file in directory.glob("*.mp4"):
+        if not file.stem.endswith(".working"):
+            stat = file.stat()
+            files.append((stat.st_mtime,stat.st_size,file))
+    total = sum(size for _,size,_ in files)
+    for _,size,file in sorted(files):
+        if total<=budget:
+            break
+        if file!=keep:
+            file.unlink(missing_ok=True)
+            total-=size
+
+
+def produce_scene(key, ordinal, progress):
+    from .narration import prepare
+
+    generation=one("SELECT * FROM generation WHERE id=?", (key,))
+    if not generation or not 1<=ordinal<=len(generation["storyboard"]["scenes"]):
+        raise ValueError("Scene not found.")
+    plan=generation["storyboard"]
+    if plan["schema"]==2:
+        progress(.04,"Measuring narration")
+        plan,master,_=prepare(key,generation,synthesize)
+    scene=plan["scenes"][ordinal-1]
+    renderer=choose_renderer(generation["options"],scene)
+    if renderer=="native":
+        ensure_native(lambda *_:None)
+    output=path(f"renders/{key}/scenes/scene-{ordinal:02}.mp4")
+    output.parent.mkdir(parents=True,exist_ok=True)
+    working=output.with_suffix(".working.mp4")
+    frames=min(scene["frames"],12*plan["fps"])
+    render_cached(plan,scene,frames,480,working,renderer,lambda v:progress(.12+v*.75,"Rendering selected scene"))
+    if plan["schema"]==2 and master:
+        narrated=output.with_suffix(".narrated.mp4")
+        run_media("ffmpeg",["-v","error","-y","-i",working,"-ss",f"{scene['start']:.7f}","-i",master,
+                             "-c:v","copy","-c:a","aac","-t",f"{frames/plan['fps']:.7f}",narrated])
+        narrated.replace(output)
+        working.unlink(missing_ok=True)
+    else:
+        working.replace(output)
+    poster(output)
+
+
 def produce(key, kind, progress):
     generation = one("SELECT * FROM generation WHERE id=?", (key,))
     plan, options = generation["storyboard"], generation["options"]
+    audio, status = None, None
+    if plan["schema"] == 2:
+        from .narration import prepare
+
+        progress(.02,"Measuring narration")
+        plan,audio,status=prepare(key,generation,synthesize)
     is_preview = kind == "preview"
-    limit = 8*plan["fps"] if is_preview else plan["duration"]*plan["fps"]
+    total = sum(scene["frames"] for scene in plan["scenes"])
+    limit = min(8*plan["fps"],total) if is_preview else total
     quality = 480 if is_preview else plan["quality"]
     selected = []
     remaining = limit
@@ -283,28 +426,33 @@ def produce(key, kind, progress):
         renderer = choose_renderer(options, scene)
         if renderer == "native":
             ensure_native(lambda *_: None)
-        output = directory / f"clip-{index:02}-{renderer}.mp4"
+        tag = fingerprint(plan,scene,frames,quality,renderer) if scene.get("graph") else renderer
+        output = directory / f"clip-{index:02}-{tag}.mp4"
         if not output.exists():
             temporary = output.with_suffix(".working.mp4")
             progress(.08+.72*index/len(selected), f"Rendering scene {index+1} with {renderer}")
-            clip(plan, scene, frames, quality, temporary, renderer,
-                 lambda v: progress(.08+.72*(index+v)/len(selected), f"Rendering scene {index+1} with {renderer}"))
+            render_cached(plan, scene, frames, quality, temporary, renderer,
+                          lambda v: progress(.08+.72*(index+v)/len(selected), f"Rendering scene {index+1} with {renderer}"))
             temporary.replace(output)
         outputs.append(f"file '{output.name}'")
         adapters.append(renderer)
     playlist = directory / "clips.txt"
     playlist.write_text("\n".join(outputs), encoding="ascii")
     progress(.82, "Preparing local narration")
-    audio, status = narration(plan, selected, directory, options["narration"])
+    if plan["schema"] == 1:
+        audio, status = narration(plan, selected, directory, options["narration"])
     output = directory / f"{kind}.mp4"
     temporary = output.with_suffix(".working.mp4")
     audio_args = ["-i", audio, "-c:a", "aac", "-b:a", "128k"] if audio else []
     run_media("ffmpeg", ["-v", "error", "-y", "-f", "concat", "-safe", "1", "-i", playlist,
-                         *audio_args, "-c:v", "copy", "-movflags", "+faststart", temporary], timeout=240)
+                         *audio_args, "-c:v", "copy", "-t",f"{limit/plan['fps']:.7f}",
+                         "-movflags", "+faststart", temporary], timeout=240)
     progress(.91, "Checking rendered output")
     evaluation = inspect_video(temporary, plan, limit/plan["fps"])
     evaluation.update({"semantic": semantics(plan), "narration": status, "renderers": adapters,
                        "fallback": "Manim verification unavailable. Used verified native renderer." if fallback else None})
+    if plan.get("alignment"):
+        evaluation["alignment"] = plan["alignment"]
     if not all(evaluation["checks"].values()):
         raise RuntimeError("The video failed a required render check. " + dump(evaluation["checks"]))
     temporary.replace(output)
@@ -314,10 +462,12 @@ def produce(key, kind, progress):
         write("UPDATE generation SET preview=? WHERE id=?", (relative(output), key))
         return
     subtitles = []
-    for index, (scene, frames) in enumerate(selected, 1):
+    for scene, frames in selected:
         start = scene["start"]
-        subtitles.append(f"{index}\n{timestamp(start)} --> {timestamp(start+frames/plan['fps'])}\n"
-                         f"{scene['narration']}\n")
+        captions=scene.get("speech") or [{"text":scene["narration"],"start":start,"end":start+frames/plan["fps"]}]
+        for caption in captions:
+            subtitles.append(f"{len(subtitles)+1}\n{timestamp(caption['start'])} --> {timestamp(caption['end'])}\n"
+                             f"{caption['text'].strip()}\n")
     (directory / "subtitles.srt").write_text("\n".join(subtitles), encoding="utf-8")
     atomic_json(directory / "storyboard.json", plan)
     export_source(directory, plan)

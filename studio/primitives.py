@@ -53,13 +53,13 @@ def joint(a, b, first, second, side=1):
     return (a[0] + dx/d*midpoint - dy/d*bend, a[1] + dy/d*midpoint + dx/d*bend)
 
 
-def gait(seconds, mode="walk"):
+def gait(seconds, mode="walk", stride_scale=1):
     period = .70 if mode == "run" else 1.05
-    stride = 100 if mode == "run" else 66
+    stride = (100 if mode == "run" else 66)*stride_scale
     stance = .42 if mode == "run" else .59
     clock = seconds / period
     center = clock * stride
-    hip = (center, 71 - math.cos(clock * math.tau * 2) * 4)
+    hip = (center, (76 if mode=="run" else 71) - math.cos(clock * math.tau * 2) * 4)
     feet = []
     for offset in (0, .5):
         tick = clock + offset

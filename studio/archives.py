@@ -153,7 +153,7 @@ def backup(output):
         checksums = {}
         for prefix in FOLDERS:
             for file in sorted(path(prefix).rglob("*")):
-                if not file.is_file() or file.is_symlink() or "manim-cache" in file.parts:
+                if not file.is_file() or file.is_symlink() or {"manim-cache", "_cache"} & set(file.parts):
                     continue
                 suffix = file.name.lower()
                 if suffix.endswith((".tmp", ".working.mp4", ".request.json")):
@@ -207,8 +207,8 @@ def restore(archive, members):
                         item["status"] = item["status"] if item["status"] in {"done", "cancelled", "failed"} else "failed"
                         item["stage"] = "Restored history"
                         item["payload"] = "{}"
-                        if item["kind"] not in {"analyze", "preview", "render", "candidate", "renderer", "gemini",
-                                                "demo", "dataset"}:
+                        if item["kind"] not in {"analyze", "preview", "render", "candidate", "renderer", "gemini", "gemini_plan",
+                                                "demo", "dataset", "learn", "scene_preview"}:
                             continue
                     connection.execute(
                         f"INSERT INTO {table} VALUES({','.join('?' for _ in columns)})",

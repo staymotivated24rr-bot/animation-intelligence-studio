@@ -69,7 +69,7 @@ export function jobRow(job, buttons = true) {
   const percent = Math.round(job.progress*100);
   let commands = '';
   if (buttons && ['queued','running'].includes(job.status)) commands = action('job-cancel','Cancel',job.id,'ghost');
-  if (buttons && ['cancelled','failed'].includes(job.status) && job.kind !== 'gemini') commands = action('job-retry','Retry',job.id,'ghost');
+  if (buttons && ['cancelled','failed'].includes(job.status) && !['gemini','gemini_plan'].includes(job.kind)) commands = action('job-retry','Retry',job.id,'ghost');
   return `<div class="job" data-live-job="${escape(job.id)}">
     <div class="tilehead"><strong>${escape(job.stage || job.kind)}</strong>${status(job.status)}</div>
     <div class="bar" aria-label="${percent}%"><span style="width:${percent}%"></span></div>

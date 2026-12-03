@@ -11,11 +11,12 @@ from starlette.background import BackgroundTask
 
 from . import archives, benchmarks, knowledge, providers
 from .bootstrap import PIN
-from .datasets import gpu_status
+from .hardware import snapshot as hardware_snapshot
 from .primitives import SPECS
 from .render import demo_scene, renderer_status
-from .store import dump, enqueue, now, one, path, relative, rows, uid, write
+from .store import db, dump, enqueue, now, one, path, relative, rows, uid, write
 from .storyboard import GenerateInput, create
+from .revisions import SceneRevision, revise
 
 api = APIRouter(prefix="/api")
 
@@ -82,6 +83,14 @@ def reference(key: str):
     return {**ref, "report": report, "ai_report": read_file(folder/"gemini.json"), "downloads": files}
 
 
+@api.post("/references/{key}/learn")
+def learn_reference(key: str):
+    required("SELECT id FROM refs WHERE id=?", (key,), "Reference not found.")
+    if not one("SELECT id FROM scenes WHERE ref=? LIMIT 1",(key,)):
+        raise ValueError("Process the reference before learning from its extracted scenes.")
+    return {"job":enqueue("learn",key)}
+
+
 @api.get("/scenes")
 def scenes(ref: str = "", offset: int = Query(0, ge=0), limit: int = Query(36, ge=1, le=100)):
     return rows(
@@ -101,8 +110,8 @@ def scene(key: str):
 
 
 @api.get("/retrieval")
-def retrieval(q: str = Query(min_length=1, max_length=250)):
-    return knowledge.search(q, limit=24)
+def retrieval(q: str = Query(min_length=1, max_length=250), references: list[str] | None = Query(None)):
+    return knowledge.search(q, limit=24,references=references)
 
 
 @api.get("/clusters")
@@ -199,8 +208,19 @@ def generations():
 
 @api.get("/generations/{key}")
 def generation(key: str):
-    item = required("SELECT * FROM generation WHERE id=?", (key,), "Generation not found.")
-    item["jobs"] = rows("SELECT id,kind,status,progress,stage,error FROM jobs WHERE target=? ORDER BY created DESC", (key,))
+    item = one("SELECT * FROM generation WHERE id=?",(key,))
+    if not item:
+        pending = rows("SELECT id,kind,status,progress,stage,error,target FROM jobs "
+                       "WHERE kind='gemini_plan' AND target=? ORDER BY created DESC",(key,))
+        if pending:
+            return {"id":key,"pending":True,"jobs":pending}
+        raise HTTPException(404,"Generation not found.")
+    item["jobs"] = rows("SELECT id,kind,status,progress,stage,error,target FROM jobs "
+                        "WHERE target=? OR (kind='scene_preview' AND target LIKE ?) ORDER BY created DESC",(key,key+":%"))
+    item["scene_previews"] = {
+        scene["ordinal"]: preview for scene in item["storyboard"]["scenes"]
+        if path(preview := f"renders/{key}/scenes/scene-{scene['ordinal']:02}.mp4").is_file()
+    }
     item["preview_evaluation"] = read_file(path(f"renders/{key}/preview/evaluation.json"))
     item["ratings"] = rows("SELECT * FROM feedback WHERE generation=? ORDER BY created DESC", (key,))
     return item
@@ -209,6 +229,60 @@ def generation(key: str):
 @api.post("/generations")
 def generate(options: GenerateInput):
     return create(options)
+
+
+@api.post("/generations/narrated")
+def from_narration(
+    recording: Annotated[UploadFile,File()],
+    options: Annotated[str,Form(max_length=30000)],
+    boundaries: Annotated[str,Form(max_length=3000)] = "",
+):
+    import math
+    import shutil
+
+    from .narration import store_uploaded
+
+    try:
+        request=GenerateInput.model_validate_json(options).model_copy(update={"draft":True})
+        timing=[float(point) for point in re.split(r"[,\s]+",boundaries.strip()) if point]
+        if not all(math.isfinite(point) and point>=0 for point in timing):
+            raise ValueError("Boundaries must be finite, nonnegative seconds.")
+    except (ValidationError,ValueError) as error:
+        raise ValueError(str(error)) from error
+    item=create(request)
+    key=item["id"]
+    try:
+        if item["storyboard"]["schema"]!=2:
+            raise ValueError("Uploaded narration needs a cinematic script or scene graph.")
+        filename=store_uploaded(key,recording)
+        write("UPDATE generation SET options=? WHERE id=?",(dump({**request.model_dump(),"narration_input":filename,
+                                                                 "narration_boundaries":timing}),key))
+    except BaseException:
+        with db() as connection:
+            connection.execute("DELETE FROM generation WHERE id=?",(key,))
+        shutil.rmtree(path(f"renders/{key}/speech"),ignore_errors=True)
+        raise
+    return item
+
+
+@api.post("/generations/{key}/preview")
+def request_preview(key: str):
+    item=required("SELECT * FROM generation WHERE id=?",(key,),"Generation not found.")
+    return {"job":None} if item["preview"] else {"job":enqueue("preview",key)}
+
+
+@api.post("/generations/{key}/scenes/{ordinal}/preview")
+def preview_one_scene(key: str, ordinal: int):
+    item=required("SELECT * FROM generation WHERE id=?",(key,),"Generation not found.")
+    if not 1<=ordinal<=len(item["storyboard"]["scenes"]):
+        raise HTTPException(404,"Scene not found.")
+    return {"job":enqueue("scene_preview",f"{key}:{ordinal}")}
+
+
+@api.post("/generations/{key}/scenes/{ordinal}/revise")
+def revise_one_scene(key: str, ordinal: int, change: SceneRevision):
+    item=required("SELECT * FROM generation WHERE id=?",(key,),"Generation not found.")
+    return revise(item,ordinal,change)
 
 
 @api.post("/generations/document")
@@ -280,8 +354,9 @@ def benchmark_run(concept: str, version: int | None = None):
 
 @api.get("/settings")
 def settings():
+    hardware = hardware_snapshot(path("."))
     return {
-        "economy": True, "upstream": PIN, "gpu": gpu_status(),
+        "economy": True, "upstream": PIN, "gpu": hardware["gpus"], "hardware": hardware,
         "renderers": [renderer_status(name) for name in ("manim", "native")],
         "optional_renderers": ["Motion Canvas", "p5.js", "D3.js", "NetworkX", "Mermaid", "PlantUML", "Blender"],
         "gemini": providers.available(), "gemini_price": providers.PRICING,
@@ -305,6 +380,16 @@ def quote(reference: str):
 @api.post("/providers/gemini/{reference}/approve/{quote_id}")
 def authorize_gemini(reference: str, quote_id: str):
     return providers.approve(reference, quote_id)
+
+
+@api.post("/providers/gemini-storyboard/quote")
+def quote_storyboard(options: GenerateInput):
+    return providers.quote_plan(options)
+
+
+@api.post("/providers/gemini-storyboard/approve/{quote_id}")
+def approve_storyboard(quote_id: str):
+    return providers.approve_plan(quote_id)
 
 
 @api.get("/imports")

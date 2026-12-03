@@ -46,3 +46,8 @@
 - Rendered and verified all five requested benchmark concepts and the held-out binary-search fixture. The local workspace now contains seven benchmark runs, including the two backtracking versions, plus the narrated explainer. All seven benchmark videos decoded exactly 720 frames and passed their semantic checks.
 - Verified default video previews for all seven primitive families. Extracted the explainer source ZIP into an independent directory and rendered its first scene with the exported CLI at 1,280 × 720.
 - The live backup contained 220 checksummed assets. Restored the backup into a separate data directory and verified the reference, both knowledge versions and all eight full MP4 renders.
+
+## Phase 8 — Cinematic script-to-video
+
+- Added multi-family reference learning, approved technique conditioning, executable scene graphs, a local semantic planner, scene editing and regeneration, measured narration, and seven cinematic benchmark scenarios. The detailed test history, renders and current limits are recorded in [PHASE_8_PROGRESS.md](PHASE_8_PROGRESS.md).
+- Added resumable long-reference batches, bounded learning and retrieval, native render caching, and an approval-gated semantic storyboard provider. The matched laptop measurements and Manim compatibility status are recorded in [HARDWARE_OPTIMIZATION.md](HARDWARE_OPTIMIZATION.md).

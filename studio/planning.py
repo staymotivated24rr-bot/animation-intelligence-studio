@@ -1,0 +1,223 @@
+"""Plan original scenes from bounded local semantic rules or an explicit local model."""
+
+import json
+import os
+import re
+from typing import Protocol
+from urllib.error import URLError
+from urllib.request import ProxyHandler, Request, build_opener
+
+from .concepts import BUILDERS
+from .scenegraph import Actor, Pose, Stage
+
+WORDS = re.compile(r"[\w-]+", re.UNICODE)
+STOP = set("a an the then this that these those and or through while from into with when where your our each here there some".split())
+TERRAIN = re.compile(r"\b(rain shadow|leeward|windward|mountains?|orographic|ridges?)\b", re.I)
+SEARCH = re.compile(r"\b(backtrack\w*|search tree|dead[ -]end|branch\w*|junction|choice point|maze)\b", re.I)
+RELATIONS = [
+    (r"\b(orbit\w*|revolv\w*|planet\w*|satellite\w*)\b", "orbit"),
+    (r"\b(compares?|versus|contrast\w*|differ\w*|larger|smaller|increases?|decreases?|compares?)\b", "compare"),
+    (r"\b(transfers?|flows?|moves?|push\w*|pull\w*|collect\w*|travel\w*|spread\w*|pass\w*|sends?)\b", "flow"),
+    (r"\b(stages?|steps?|divide\w*|splits?|merg\w*|sort\w*|process\w*|build\w*|connect\w*|transform\w*|causes?|depends)\b", "diagram"),
+]
+
+
+class Planner(Protocol):
+    def illustrate(self, script: str, title: str, concept: str | None) -> list[dict]: ...
+
+
+def words(s):
+    return WORDS.findall(s)
+
+
+def narrations(script):
+    # Extract exact slices. No generated prose replaces the user's narration.
+    chunks = re.split(r"(?<=[.!?])(?=\s)|(?<=\n)(?=\S)", script)
+    chunks = [s for s in chunks if s.strip()]
+    if not chunks:
+        raise ValueError("Enter a narration script.")
+    if len(chunks) > 14:
+        target = (len(chunks)+11)//12
+        chunks = ["".join(chunks[i:i+target]) for i in range(0, len(chunks), target)]
+    return chunks
+
+
+def labels(text, count=3):
+    terms = [word for word in words(text) if word.casefold() not in STOP and len(word) > 2]
+    return list(dict.fromkeys(terms))[:count]
+
+
+def actor(identifier, asset, x, y, *, role="", size=.3, layer="stage", depth=1, motion="static",
+          path=None, parent=None, mask="none"):
+    return Actor(id=identifier, asset=asset, role=role, size=size, layer=layer, depth=depth,
+                 motion=motion, keyframes=path or [Pose(t=0, x=x, y=y)], parent=parent, mask=mask)
+
+
+def build_stage(asset, narrative, index, seed=0):
+    landscape = {"tree":"landscape", "terrain":"mountains", "orbit":"starfield"}.get(asset, "laboratory")
+    gesture = (("walk" if narrative in {"choose", "return", "explore", "arrival"} else "point")
+               if asset == "tree" else "point" if asset in {"flow","compare","diagram","terrain"} else "think")
+    x1, x2 = (.17, .31) if narrative != "return" else (.32, .16)
+    if gesture != "walk":
+        x2 = x1
+    actors = [
+        actor("backdrop", landscape, .5, .48, layer="background", depth=.15, size=1),
+        actor("ground", "trail", .50, .81, layer="background", depth=1.35, size=1),
+        actor("subject", asset, .64, .52, size=.58, motion="reveal", mask="progressive"),
+        actor("guide", "explorer", x1, .83, size=.27, motion=gesture, depth=1.18,
+              path=[Pose(t=0,x=x1,y=.83,ease="linear"), Pose(t=1,x=x2,y=.83,ease="linear")]),
+        actor("instrument", "instrument", .03, -.10, parent="guide", depth=1.18, size=.065),
+        actor("atmosphere", "particle_field", .53, .5, layer="foreground", depth=1.42, size=1, motion="orbit"),
+    ]
+    transition = "cut" if index == 0 else {"return":"wipe","arrival":"match", "condense":"dissolve",
+                                         "descend":"morph"}.get(narrative,"dissolve")
+    pan = -.042 if narrative == "return" else .036 + (seed % 5)*.002
+    return Stage(actors=actors, camera=[Pose(t=0,x=0,y=0,scale=1), Pose(t=1,x=pan,y=-.01,scale=1.06)],
+                 lighting="twilight" if landscape == "starfield" else "dawn" if landscape != "laboratory"
+                 else "laboratory", transition=transition).model_dump()
+
+
+def search_beat(text, last):
+    text = text.casefold()
+    if re.search(r"\b(backtrack\w*|return\w*|undo\w*|retrac\w*|rewind\w*)\b", text):
+        if re.search(r"\b(goal|alternative|right|second|next branch|another branch)\b", text):
+            return "return", ["dead", "junction", "right", "goal"] if "goal" in text else ["dead", "junction", "right"]
+        return "return", [last, "left", "junction"] if last == "dead" else [last,"junction"]
+    if re.search(r"\b(dead[ -]end|fails?|blocked|branch ends|no exit)\b", text):
+        return "obstacle", ["left","dead"]
+    if re.search(r"\b(goal|solution|succeed\w*|exit|treasure)\b", text):
+        return "arrival", ["junction","right","goal"] if last in {"left", "dead", "junction"} else [last,"goal"]
+    if re.search(r"\b(right|alternative|next branch|another branch)\b", text):
+        return "explore", ["junction","right"]
+    if re.search(r"\b(left|choose|try|follow|descend)\b", text):
+        return "choose", ["junction","left"]
+    return "establish", [last]
+
+
+def connected_route(previous, planned):
+    lineage = {"junction":["junction"],"left":["junction","left"],"dead":["junction","left","dead"],
+               "right":["junction","right"],"goal":["junction","right","goal"]}
+    route=[previous]
+    for target in planned:
+        start, end=lineage[route[-1]],lineage[target]
+        split=next((index for index,(a,b) in enumerate(zip(start,end)) if a!=b),min(len(start),len(end)))
+        route.extend(reversed(start[split-1:-1]))
+        route.extend(end[split:])
+    return route
+
+
+def terrain_beat(text, last):
+    lower = text.casefold()
+    if re.search(r"\b(descend\w*|leeward|dry|rain shadow|sinks?)\b", lower):
+        return "descend", 3
+    if re.search(r"\b(condens\w*|cloud\w*|rain\w*|precipitat\w*|snow\w*)\b", lower):
+        return "condense", 2
+    if re.search(r"\b(rises?|lift\w*|ascent|climb\w*|cools?|windward)\b", lower):
+        return "rise", 1
+    return "establish", last
+
+
+def concept_frame(concept, position, total):
+    steps = BUILDERS[concept]()
+    if total == 1:
+        return steps[-1]["diagram"]
+    return steps[round(position*(len(steps)-1)/(total-1))]["diagram"]
+
+
+class LocalPlanner:
+    def __init__(self, seed=0):
+        self.seed = seed
+
+    def illustrate(self, script, title, concept):
+        chunks = narrations(script)
+        document = title+" "+script
+        branching = SEARCH.search(document) and (
+            re.search(r"\b(backtrack\w*|maze|search tree)\b", document, re.I) or
+            re.search(r"\bbranch\w*\b", document, re.I) and re.search(r"\b(junction|choice|return)\b", document, re.I)
+        )
+        domain = "tree" if concept == "backtracking" or branching else "terrain" if TERRAIN.search(document) and re.search(
+            r"\b(wind\w*|rain\w*|leeward|moist\w*|air)\b", document, re.I
+        ) else ""
+        steps, previous, terrain = [], "junction", 0
+        general = next((kind for pattern, kind in RELATIONS if re.search(pattern, document, re.I)), None)
+        for index, chunk in enumerate(chunks):
+            phase = "establish"
+            if domain == "tree":
+                phase, route = search_beat(chunk, previous)
+                route=connected_route(previous,route)
+                previous = route[-1]
+                diagram = {"kind": "object", "mode": "translate", "semantic": {"route": route}}
+                asset = "tree"
+            elif domain == "terrain":
+                phase, state = terrain_beat(chunk, terrain)
+                diagram = {"kind": "object", "mode": "translate", "semantic": {"from": terrain, "to": state}}
+                terrain = state
+                asset = "terrain"
+            elif concept:
+                asset = "diagram"
+                diagram = concept_frame(concept, index, len(chunks))
+            else:
+                asset = next((kind for pattern, kind in RELATIONS if re.search(pattern, chunk, re.I)), general)
+                if not asset:
+                    raise ValueError("Local planning could not identify a supported concept or relationship. "
+                                     "Supply an explicit storyboard or configure a local planning model.")
+                diagram = {"kind": "object", "mode": "translate", "semantic": {"labels": labels(chunk)}}
+            titles = {"choose":"Commit to a branch","return":"Return to the choice","explore":"Try the alternative",
+                      "arrival":"Reach the goal","obstacle":"A branch ends","rise":"Air rises on the windward side",
+                      "condense":"Moisture condenses","descend":"Dry air descends"}
+            scene_name = titles.get(phase) or ("The choice point" if asset == "tree" else
+                         "Wind crosses a ridge" if asset == "terrain" else " ".join(labels(chunk, 6)).capitalize())
+            steps.append({"title": scene_name[:85] or title, "narration": chunk, "diagram": diagram,
+                          "graph": build_stage(asset, phase, index, self.seed), "intent": phase,
+                          "terms": labels(chunk, 8), "weight": max(.5, len(words(chunk))/7)})
+        return steps
+
+
+SHOT_INSTRUCTION = (
+    "Design one visual shot per narration fragment, in exact order. Return a JSON object with a shots array. "
+    "Each shot has an asset (flow, orbit, compare or diagram) and labels (up to four short, concrete terms "
+    "supported by that fragment). Do not add narration, facts, code or external asset URLs."
+)
+
+
+def model_steps(chunks, result, title, seed):
+    shots = result.get("shots") if isinstance(result,dict) else None
+    if not isinstance(shots,list) or len(shots)!=len(chunks):
+        raise ValueError("The planner must return one visual shot per narration beat.")
+    steps=[]
+    for index,(chunk,shot) in enumerate(zip(chunks,shots)):
+        if not isinstance(shot,dict) or set(shot)!={"asset","labels"}:
+            raise ValueError("The planner returned unsupported shot fields.")
+        asset=shot["asset"]
+        labels=shot["labels"]
+        if (asset not in ("flow","orbit","compare","diagram") or not isinstance(labels,list) or
+                len(labels)>4 or any(not isinstance(term,str) or len(term)>80 for term in labels)):
+            raise ValueError("The planner used unsupported visualization data.")
+        terms=[" ".join(term.split())[:28] for term in labels if term.strip()]
+        steps.append({"title":" · ".join(terms)[:85] or title,"narration":chunk,
+                      "diagram":{"kind":"object","mode":"translate","semantic":{"labels":terms}},
+                      "graph":build_stage(asset,"establish",index,seed),"intent":"establish",
+                      "terms":terms,"weight":max(.5,len(words(chunk))/7)})
+    return steps
+
+
+class LocalModelPlanner:
+    def __init__(self, seed=0):
+        self.model = os.environ.get("STUDIO_LOCAL_PLANNER_MODEL")
+        self.seed = seed
+
+    def illustrate(self, script, title, concept):
+        if not self.model:
+            raise ValueError("Set STUDIO_LOCAL_PLANNER_MODEL to a model already installed in the local Ollama service.")
+        chunks = narrations(script)
+        data = json.dumps({"model": self.model, "stream": False, "format": "json",
+                           "options": {"temperature": 0, "seed": self.seed},
+                           "messages":[{"role":"system","content":SHOT_INSTRUCTION},
+                                       {"role":"user","content":json.dumps(chunks)}]}).encode()
+        request = Request("http://127.0.0.1:11434/api/chat", data=data, headers={"Content-Type":"application/json"})
+        try:
+            with build_opener(ProxyHandler({})).open(request, timeout=120) as response:
+                result = json.loads(response.read(1_000_000))
+            return model_steps(chunks,json.loads(result["message"]["content"]),title,self.seed)
+        except (URLError, OSError, KeyError, TypeError, json.JSONDecodeError) as error:
+            raise ValueError("The local planning service did not return a valid storyboard. Check the configured model and Ollama.") from error

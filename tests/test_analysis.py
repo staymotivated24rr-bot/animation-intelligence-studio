@@ -52,8 +52,11 @@ def test_real_reference_analysis_and_resumption(tmp_path, monkeypatch):
     assert store.path(f"refs/{ref['id']}/timeline.json").exists()
     assert search("backtracking")[0]["ref"] == ref["id"]
     assert sum(map(len, cluster().values())) == 2
-    assert store.one("SELECT * FROM candidates")["evidence"]["scene"] == scenes[0]["id"]
+    assert store.one("SELECT * FROM candidates WHERE family='subject_focus'")["evidence"]["scene"] == scenes[0]["id"]
+    candidates = store.rows("SELECT id,family FROM candidates ORDER BY id")
+    assert {"subject_focus","object_motion"} <= {item["family"] for item in candidates}
+    assert scenes[0]["observations"]["techniques"]
     process_reference(ref["id"], lambda *_: None)
     assert len(store.rows("SELECT id FROM scenes")) == 2
-    assert len(store.rows("SELECT id FROM candidates")) == 1
+    assert store.rows("SELECT id,family FROM candidates ORDER BY id") == candidates
     assert progress[-1][0] >= .9

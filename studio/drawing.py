@@ -203,6 +203,10 @@ def wrap_lines(text, count, max_chars):
 
 
 def drawing(storyboard, scene, seconds):
+    if scene.get("graph"):
+        from .cinematic import cinematic_commands
+
+        return cinematic_commands(storyboard, scene, seconds)
     width, height = CANVASES[storyboard["aspect"]]
     theme = storyboard["theme"]
     boundary = 29 if width < 700 else 47

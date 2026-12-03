@@ -13,6 +13,7 @@ from .bootstrap import ROOT, verify_upstream
 from .archives import import_zip
 from .isolation import workspace_lock
 from .media import tool
+from .providers import BILLABLE_JOBS
 from .references import delete_reference, ingest
 from .routes import api
 from .runner import Runner
@@ -156,7 +157,7 @@ def change_job(key: str, action: str):
             connection.execute("UPDATE jobs SET status=?,stage=?,updated=? WHERE id=?",
                                (status, status.capitalize(), now(), key))
             return {"id": key, "status": status}
-        if (action == "retry" and job["kind"] != "gemini"
+        if (action == "retry" and job["kind"] not in BILLABLE_JOBS
                 and job["status"] in {"failed", "cancelled"}):
             return {"id": enqueue(job["kind"], job["target"], json.loads(job["payload"]), connection)}
     raise HTTPException(409, "This action is unavailable for the current job state.")

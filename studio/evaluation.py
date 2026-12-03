@@ -3,6 +3,7 @@ import numpy as np
 
 from .drawing import CANVASES, drawing
 from .media import probe
+from .motion import open_cpu_capture
 from .native import font
 from .primitives import FOCUS_BASE, run_checks
 
@@ -10,6 +11,16 @@ from .primitives import FOCUS_BASE, run_checks
 def semantics(storyboard):
     drawings = [scene["diagram"] for scene in storyboard["scenes"]]
     concept = storyboard["concept"]
+    if storyboard.get("schema")==2:
+        routes=[diagram.get("semantic",{}).get("route") for diagram in drawings]
+        if routes and all(routes):
+            edges={frozenset(edge) for edge in [("junction","left"),("left","dead"),("junction","right"),("right","goal")]}
+            checks={"routes follow consecutive tree edges":all(
+                a==b or frozenset((a,b)) in edges for route in routes for a,b in zip(route,route[1:]))}
+            checks["adjacent scenes share traversal state"]=all(a[-1]==b[0] for a,b in zip(routes,routes[1:]))
+            return {"status":"Passed route checks" if all(checks.values()) else "Review needed","checks":checks,
+                    "scope":"Illustrated route only; narration accuracy requires review."}
+        return {"status":"Human review needed","checks":{}}
     if storyboard["source"] != "Checked local concept trace":
         return {"status": "Human review needed", "checks": {}}
     final = drawings[-1]
@@ -52,7 +63,7 @@ def semantics(storyboard):
 
 def inspect_video(file, plan, expected_seconds):
     meta = probe(file)
-    cap = cv2.VideoCapture(str(file))
+    cap = open_cpu_capture(file)
     sampled, blank, differences, within_scene_jumps = 0, 0, [], []
     cuts = {round(scene["start"]*plan["fps"]) for scene in plan["scenes"]}
     aspect = (meta["width"], meta["height"])
@@ -88,10 +99,12 @@ def inspect_video(file, plan, expected_seconds):
     checks = {
         "duration within two frames": abs(meta["duration"]-expected_seconds) <= 2/plan["fps"],
         "all expected frames decode": sampled == expected_frames,
-        "30 fps stream": abs(meta["fps"]-plan["fps"]) <= .05,
+        "planned fps stream": abs(meta["fps"]-plan["fps"]) <= .05,
         "no near-uniform frames": sampled > 0 and blank == 0,
         "text anchors inside canvas": onscreen,
     }
+    from .cinematic import graph_checks
+
     return {
         "checks": checks, "frames_decoded": sampled, "blank_frames": blank, "fps": meta["fps"],
         "duration": meta["duration"], "width": meta["width"], "height": meta["height"],
@@ -100,5 +113,7 @@ def inspect_video(file, plan, expected_seconds):
         "primitive_checks": run_checks(plan.get("focus", FOCUS_BASE)),
         "continuity_mean_luma_change": round(float(np.mean(differences)), 4) if differences else None,
         "continuity_p95_luma_change": round(float(np.percentile(differences, 95)), 4) if differences else None,
+        "fraction_within_motion_threshold": round(float(np.mean(np.asarray(differences)<.08)),4) if differences else None,
+        "scene_graph": [graph_checks(scene,plan) for scene in plan["scenes"] if scene.get("graph")],
         "review": "Typography bounds use native font metrics. Review perceptual motion and visual quality in playback.",
     }

@@ -3,13 +3,61 @@ import math
 import cv2
 import numpy as np
 
+from .hardware import cpu_threads
+
 WIDTH = 320
 
 
-def read_frame(capture, seconds):
-    capture.set(cv2.CAP_PROP_POS_MSEC, seconds * 1000)
-    ok, frame = capture.read()
-    if not ok:
+def open_cpu_capture(video):
+    params = [cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_NONE]
+    if hasattr(cv2, "CAP_PROP_N_THREADS"):
+        params += [cv2.CAP_PROP_N_THREADS, cpu_threads()]
+    capture = cv2.VideoCapture(str(video), cv2.CAP_FFMPEG, params)
+    if capture.isOpened():
+        return capture
+    capture.release()
+    return cv2.VideoCapture(str(video))
+
+
+class FrameReader:
+    def __init__(self, video):
+        self.capture = open_cpu_capture(video)
+        if not self.capture.isOpened():
+            self.capture.release()
+            raise ValueError("OpenCV could not decode a reference.")
+        self.fps = self.capture.get(cv2.CAP_PROP_FPS)
+        self.last_time = None
+        self.sequential = self.capture.get(cv2.CAP_PROP_BACKEND) == cv2.CAP_FFMPEG and self.fps > 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.capture.release()
+
+    def at(self, seconds):
+        capture = self.capture
+        target = int(seconds*self.fps+.5) if self.fps > 0 else 0
+        skip = target - int(capture.get(cv2.CAP_PROP_POS_FRAMES))
+        if (self.sequential and self.last_time is not None
+                and 0 <= seconds-self.last_time <= 1.1 and 0 <= skip <= self.fps*1.2):
+            if all(capture.grab() for _ in range(skip)):
+                ok, frame = capture.read()
+                stamp = capture.get(cv2.CAP_PROP_POS_MSEC)/1000
+                if ok and abs(stamp-target/self.fps) < .45/self.fps:
+                    self.last_time = seconds
+                    return frame
+            # A discontinuity or variable frame rate needs the decoder's timestamp seek.
+            self.sequential = False
+        capture.set(cv2.CAP_PROP_POS_MSEC, seconds*1000)
+        ok, frame = capture.read()
+        self.last_time = seconds
+        return frame if ok else None
+
+
+def read_frame(reader, seconds):
+    frame = reader.at(seconds)
+    if frame is None:
         return None
     width = min(frame.shape[1], WIDTH)
     height = max(2, round(frame.shape[0] * width / frame.shape[1]))
@@ -17,14 +65,22 @@ def read_frame(capture, seconds):
 
 
 def palette_and_layout(frame):
-    pixels = frame.reshape(-1, 3)
-    buckets = pixels // 32
-    _, inverse, counts = np.unique(buckets, axis=0, return_inverse=True, return_counts=True)
+    counts = np.zeros(512, dtype=np.int64)
+    totals = np.zeros((3, 512), dtype=np.float64)
+    # The quantizer has only 8³ bins. Counting stripes avoids sorting one row per pixel.
+    for start in range(0, frame.shape[0], 96):
+        pixels = frame[start:start+96].reshape(-1, 3)
+        colors = pixels.astype(np.uint16) >> 5
+        bins = (colors[:, 0] << 6) | (colors[:, 1] << 3) | colors[:, 2]
+        counts += np.bincount(bins, minlength=512)
+        for channel in range(3):
+            totals[channel] += np.bincount(bins, weights=pixels[:, channel], minlength=512)
     palette = []
-    for index in np.argsort(counts)[-5:][::-1]:
-        actual = pixels[inverse == index].mean(axis=0).astype(int)[::-1]
+    populated = np.flatnonzero(counts)
+    for index in populated[np.argsort(counts[populated])[-5:][::-1]]:
+        actual = (totals[:, index] / counts[index]).astype(int)[::-1]
         palette.append({"hex": "#" + "".join(f"{value:02x}" for value in actual),
-                        "share": round(float(counts[index] / len(pixels)), 3)})
+                        "share": round(float(counts[index] / (frame.shape[0]*frame.shape[1])), 3)})
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     edges = cv2.Canny(gray, 45, 130)
     h, w = gray.shape
@@ -101,86 +157,87 @@ def temporal_pattern(samples, frames, affines):
     }
 
 
-def extract_motion(video, start, end, folder):
-    cv2.setNumThreads(2)
-    cap = cv2.VideoCapture(str(video))
-    if not cap.isOpened():
-        raise ValueError("OpenCV could not decode a reference.")
+def extract_motion(video, start, end, folder, reader=None):
+    if reader is None:
+        with FrameReader(video) as opened:
+            return extract_motion(video, start, end, folder, opened)
+    cv2.setNumThreads(cpu_threads())
     samples, tracks, frames = [], [], []
     previous, points, tracked = None, None, []
     timestamp = start
     max_samples = 240
     minimum_step = max(0.10, (end - start) / (max_samples - 2))
     folder.mkdir(parents=True, exist_ok=True)
-    try:
-        while timestamp < end and len(samples) < max_samples:
-            frame = read_frame(cap, timestamp)
-            if frame is None:
-                break
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            height, width = gray.shape
-            time = round(timestamp, 4)
-            interval = min(0.5, max(minimum_step, 0.22))
-            if previous is None or len(frames) < 12 and time - frames[-1]["time"] >= (end-start)/10:
-                file = folder / f"frame-{len(frames):02}.jpg"
-                if cv2.imwrite(str(file), frame):
-                    edges = cv2.Canny(gray, 45, 130)
-                    edge_density = round(float(np.mean(edges > 0)), 4)
-                    frames.append({"time": time, "name": file.name, "edge_density": edge_density})
-            if previous is not None:
-                dt = timestamp - last
-                flow = cv2.calcOpticalFlowFarneback(previous, gray, None, 0.5, 3, 15, 3, 5, 1.2, 0)
-                magnitudes = np.linalg.norm(flow, axis=2)
-                moving = magnitudes > 0.65
-                activity = float(np.mean(moving))
-                vector = np.median(flow[moving], axis=0) if activity else np.zeros(2)
-                transform = None
-                residual = None
-                if points is not None and len(points) >= 4:
-                    new, status, _ = cv2.calcOpticalFlowPyrLK(previous, gray, points, None)
-                    back, back_status, _ = cv2.calcOpticalFlowPyrLK(gray, previous, new, None)
-                    reliable = ((status.ravel() > 0) & (back_status.ravel() > 0)
-                                & (np.linalg.norm(back.reshape(-1, 2) - points.reshape(-1, 2), axis=1) < 1.5))
-                    before, after = points.reshape(-1, 2)[reliable], new.reshape(-1, 2)[reliable]
-                    selected = [track for track, good in zip(tracked, reliable) if good]
-                    for track, (x, y) in zip(selected, after):
-                        track.append([time, round(float(x / width), 4), round(float(y / height), 4)])
-                    if len(before) >= 5:
-                        matrix, inliers = cv2.estimateAffinePartial2D(before, after)
-                        if matrix is not None and inliers is not None:
-                            a, b, _ = matrix[0]
-                            transform = {
-                                "dx": round(float((matrix @ [width / 2, height / 2, 1])[0] - width / 2), 3),
-                                "dy": round(float((matrix @ [width / 2, height / 2, 1])[1] - height / 2), 3),
-                                "scale": round(float(math.hypot(a, b)), 5),
-                                "rotation": round(float(math.degrees(math.atan2(-b, a))), 3),
-                                "inliers": round(float(inliers.mean()), 3),
-                            }
-                            predicted = cv2.transform(before[None], matrix)[0]
-                            residual = round(float(np.median(np.linalg.norm(predicted-after, axis=1))), 3)
-                    points = after.reshape(-1, 1, 2)
-                    tracked = selected
-                samples.append({
-                    "time": time, "interval": round(dt, 4), "active_fraction": round(activity, 4),
-                    "flow_x": round(float(vector[0] / dt / width), 4),
-                    "flow_y": round(float(vector[1] / dt / height), 4),
-                    "speed": round(float(np.percentile(magnitudes, 90) / dt / width), 4),
-                    "affine": transform, "residual_px": residual,
-                    "luma_change": round(float(np.mean(cv2.absdiff(previous, gray))) / 255, 4),
-                })
-                interval = minimum_step if activity > 0.055 else max(minimum_step, 0.65)
-            if points is None or len(points) < 8:
-                points = cv2.goodFeaturesToTrack(gray, 24, 0.01, 7)
-                tracked = []
-                if points is not None:
-                    for x, y in points.reshape(-1, 2):
-                        track = [[time, round(float(x / width), 4), round(float(y / height), 4)]]
-                        tracks.append(track)
-                        tracked.append(track)
-            previous, last = gray, timestamp
-            timestamp += interval
-    finally:
-        cap.release()
+    while timestamp < end and len(samples) < max_samples:
+        frame = read_frame(reader, timestamp)
+        if frame is None:
+            break
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        height, width = gray.shape
+        time = round(timestamp, 4)
+        interval = min(0.5, max(minimum_step, 0.22))
+        if not frames or len(frames) < 12 and time - frames[-1]["time"] >= (end-start)/10:
+            file = folder / f"frame-{len(frames):02}.jpg"
+            if cv2.imwrite(str(file), frame):
+                edges = cv2.Canny(gray, 45, 130)
+                edge_density = round(float(np.mean(edges > 0)), 4)
+                frames.append({"time": time, "name": file.name, "edge_density": edge_density})
+        if previous is not None:
+            dt = timestamp - last
+            flow = cv2.calcOpticalFlowFarneback(previous, gray, None, 0.5, 3, 15, 3, 5, 1.2, 0)
+            magnitudes = np.linalg.norm(flow, axis=2)
+            moving = magnitudes > 0.65
+            activity = float(np.mean(moving))
+            regions = cv2.resize(moving.astype(np.float32), (6, 4), interpolation=cv2.INTER_AREA)
+            support = float(np.mean(regions > .18))
+            vector = np.median(flow[moving], axis=0) if activity else np.zeros(2)
+            transform = None
+            residual = None
+            if points is not None and len(points) >= 4:
+                new, status, _ = cv2.calcOpticalFlowPyrLK(previous, gray, points, None)
+                back, back_status, _ = cv2.calcOpticalFlowPyrLK(gray, previous, new, None)
+                reliable = ((status.ravel() > 0) & (back_status.ravel() > 0)
+                            & (np.linalg.norm(back.reshape(-1, 2) - points.reshape(-1, 2), axis=1) < 1.5))
+                before, after = points.reshape(-1, 2)[reliable], new.reshape(-1, 2)[reliable]
+                selected = [track for track, good in zip(tracked, reliable) if good]
+                for track, (x, y) in zip(selected, after):
+                    track.append([time, round(float(x / width), 4), round(float(y / height), 4)])
+                if len(before) >= 5:
+                    matrix, inliers = cv2.estimateAffinePartial2D(before, after)
+                    if matrix is not None and inliers is not None:
+                        a, b, _ = matrix[0]
+                        transform = {
+                            "dx": round(float((matrix @ [width / 2, height / 2, 1])[0] - width / 2), 3),
+                            "dy": round(float((matrix @ [width / 2, height / 2, 1])[1] - height / 2), 3),
+                            "scale": round(float(math.hypot(a, b)), 5),
+                            "rotation": round(float(math.degrees(math.atan2(-b, a))), 3),
+                            "inliers": round(float(inliers.mean()), 3),
+                        }
+                        predicted = cv2.transform(before[None], matrix)[0]
+                        residual = round(float(np.median(np.linalg.norm(predicted-after, axis=1))), 3)
+                points = after.reshape(-1, 1, 2)
+                tracked = selected
+            samples.append({
+                "time": time, "interval": round(dt, 4), "active_fraction": round(activity, 4),
+                "flow_x": round(float(vector[0] / dt / width), 4),
+                "flow_y": round(float(vector[1] / dt / height), 4),
+                "speed": round(float(np.percentile(magnitudes, 90) / dt / width), 4),
+                "affine": transform, "residual_px": residual,
+                "global_support": round(support, 3), "local_regions": int(np.sum(regions > .08)),
+                "luma_change": round(float(np.mean(cv2.absdiff(previous, gray))) / 255, 4),
+            })
+            interval = (minimum_step if activity > .055 or residual and residual > 1.5
+                        else max(minimum_step, .25 if activity > .018 else .65))
+        if points is None or len(points) < 8:
+            points = cv2.goodFeaturesToTrack(gray, 24, 0.01, 7)
+            tracked = []
+            if points is not None:
+                for x, y in points.reshape(-1, 2):
+                    track = [[time, round(float(x / width), 4), round(float(y / height), 4)]]
+                    tracks.append(track)
+                    tracked.append(track)
+        previous, last = gray, timestamp
+        timestamp += interval
     if previous is None:
         raise ValueError("The scene has no decodable frames.")
     speeds = [point["speed"] for point in samples]

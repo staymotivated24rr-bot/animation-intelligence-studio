@@ -35,11 +35,11 @@ Windows Application Control blocked native libraries required by ManimPango, Ope
 2. Follow processing in **Reference library** or **Training history**. Cancel or retry incomplete jobs. The worker saves scene boundaries, completed scene observations, and individual render clips as checkpoints.
 3. Open **Scene explorer** or **Motion analysis** to inspect keyframes, adaptive samples, optical flow, feature tracks, palette, composition and apparent affine changes. Observations distinguish measurements, estimates and inferences. **Style profiles** can combine reference-derived or user-supplied palettes.
 4. Use **Training centre** to compare a tested motion candidate with its baseline. Approval creates a new active knowledge version. **Training history** restores earlier library snapshots as new versions.
-5. Open **Video generator** to choose a lesson topic, enter a script, add a selectable-text PDF, or supply a storyboard JSON scene array. Set duration, style profiles, aspect ratio, narration language, and 480p, 720p or 1080p at 30 fps. Inspect the eight-second preview before requesting the full render.
-6. Export the MP4, SRT, storyboard JSON and Python source bundle. The bundle renders individual reusable clips from the same storyboard. On Windows the Studio can use an installed System.Speech voice. On Linux it uses eSpeak when installed. When a matching voice or workable scene timing is unavailable, the render includes captions and reports the reason.
+5. Open **Video generator** to enter or upload a script, use a selectable-text PDF, or supply authored scene JSON. Choose approved references or specific videos, set style strengths, and select 24, 30 or 60 fps with 480p, 720p or 1080p. Review the cinematic storyboard, edit or regenerate a scene, preview one scene or the sequence, and then request the full render.
+6. Export the MP4, SRT, storyboard JSON and Python source bundle. Cinematic bundles include editable SVG poses. The Studio measures synthesized phrases before finalizing timing. Use an installed Windows System.Speech voice, eSpeak on Linux, uploaded audio with optional scene boundaries, or voiceless captions. The narration speed control supports 0.8×.
 7. Score the finished animation and enter a timestamp as seconds or `mm:ss`. Feedback matching a supported timing rule creates a reviewable adjustment and a regression check. Other comments remain stored for review.
 
-The built-in traces cover backtracking search, merge sort, image erosion and dilation, NFA-to-DFA subset construction, the software development life cycle, and held-out binary search. Other topics start a planning scaffold in Economy Mode. Supply lesson text or diagram data for topic-specific teaching. PDF extraction uses a bounded excerpt from the first twelve pages. Scanned pages require text or OCR from another tool.
+The built-in traces cover backtracking search, merge sort, image erosion and dilation, NFA-to-DFA subset construction, the software development life cycle, and held-out binary search. The local cinematic planner also supports rain shadows and recognizable flow, orbit, comparison and process relationships. If the local rules cannot interpret a script, supply an authored scene graph or set `STUDIO_LOCAL_PLANNER_MODEL` to a model already installed in a loopback Ollama service. The planner preserves supplied narration. PDF extraction uses a bounded excerpt from the first twelve pages. Scanned pages require text or OCR from another tool.
 
 ### Benchmarks
 
@@ -49,7 +49,7 @@ The fixtures fix scope, duration, renderer, resolution and frame rate. Create a 
 
 PySceneDetect identifies cuts and OpenCV computes adaptive motion samples, Farneback flow, Lucas–Kanade feature trajectories and RANSAC partial affine motion. The Studio reports detected motion windows, recurring screen motion, local palette and composition summaries, and available speech timestamps. Feature tracks may include background or moving-object points. Detailed pose, parallax, deformation, particle, mask and typography identification are limited. Compressed video does not contain the original rig, layer stack, or exact easing controls.
 
-The incremental engine compares an eligible motion example with existing scene vectors, derives parameters for a bounded, checked-in primitive, renders a baseline and candidate and runs implementation checks. Approval promotes that executable component into a versioned library. The process does not change neural-network weights.
+The incremental engine analyzes all indexed scenes and groups similar evidence into versioned candidate controls for composition, timing, object and camera movement, transitions and other families. Approval promotes tested parameters into the versioned library. Each cinematic scene records which controls influenced playback. Neural-model training is a separate workflow.
 
 ## Upstream integration
 
@@ -68,8 +68,8 @@ The upstream public function eagerly imports cloud and model packages and uncond
 ### Optional providers
 
 - **faster-whisper**. Install `faster-whisper` into the analysis environment and set `STUDIO_WHISPER_MODEL` to an existing CTranslate2 model directory. The worker enables Hugging Face Hub offline mode for this stage.
-- **Demucs**. Install a compatible Demucs/PyTorch stack in the analysis environment and provide the htdemucs checkpoint in the Torch Hub cache. The verification setup did not have model weights for transcription or stem separation.
-- **Gemini**. Install `google-genai` and `python-dotenv` in the analysis environment and set `GEMINI_API_KEY` before launch. Request a quote from a processed reference, review the media scope and cost estimate, then approve that request. Billing depends on provider metering. [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-2.5-flash)
+- **Demucs**. An existing compatible Demucs/PyTorch installation and matching htdemucs checkpoint in the Torch Hub cache enable local CPU stem separation. The verification setup did not have weights for transcription or separation.
+- **Gemini**. An existing `google-genai` and `python-dotenv` installation and `GEMINI_API_KEY` enable optional visual analysis and storyboard planning. Request a quote from the processed reference or select Gemini in the generator, review the payload and cost estimate, and approve the request. Billing depends on provider metering. [Gemini API pricing](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite)
 - **Other adapters**. Cartesia, Motion Canvas, p5.js, D3.js, NetworkX, Mermaid, PlantUML and Blender are extension points and do not have implemented adapters in this release.
 
 ## Backup, import and dataset preparation
@@ -93,3 +93,7 @@ The storyboard model in `studio/storyboard.py` and drawing commands in `studio/d
 ```
 
 The verification workspace includes a labeled synthetic calibration clip, its approved candidate, two comparison runs and a narrated backtracking explainer. See [PROGRESS.md](PROGRESS.md) for the verification record.
+
+Phase 8 includes separate narrated backtracking and rain-shadow demos, matched reference-conditioning comparisons, and local model-training feasibility findings. See [PHASE_8_PROGRESS.md](PHASE_8_PROGRESS.md).
+
+The CPU profile, CUDA and NVENC checks, memory use and rendering comparisons on the RTX 5050 laptop are documented in [HARDWARE_OPTIMIZATION.md](HARDWARE_OPTIMIZATION.md).

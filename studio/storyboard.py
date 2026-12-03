@@ -5,9 +5,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .concepts import BUILDERS, CONCEPTS
 from .drawing import DEFAULT_THEME
-from .knowledge import current_version, search
+from .knowledge import current_version, search_many
+from .planning import LocalModelPlanner, LocalPlanner
 from .primitives import FOCUS_BASE
+from .scenegraph import Stage
 from .store import db, dump, enqueue, now, one, uid
+from .techniques import DEFAULTS, FAMILIES, active_ids
 
 
 class Node(BaseModel):
@@ -38,9 +41,24 @@ class Diagram(BaseModel):
     stages: list[str] = Field(default_factory=list, max_length=8)
     selected: int = 0
     mode: str = ""
+    semantic: dict = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def check_diagram(self):
+        if self.semantic:
+            if set(self.semantic) - {"route", "from", "to", "labels"}:
+                raise ValueError("Unknown semantic diagram field.")
+            route = self.semantic.get("route", ["junction"])
+            labels = self.semantic.get("labels", [])
+            if not isinstance(route,list) or not 1<=len(route)<=20 or any(
+                    item not in ("junction","left","dead","right","goal") for item in route):
+                raise ValueError("Invalid branching route.")
+            if not isinstance(labels,list) or len(labels)>4 or any(
+                    not isinstance(item,str) or len(item)>60 for item in labels):
+                raise ValueError("Relation labels must contain up to four short terms.")
+            if any(type(self.semantic.get(key,0)) is not int or not 0<=self.semantic.get(key,0)<=3
+                   for key in ("from","to")):
+                raise ValueError("Terrain stages range from zero to three.")
         if self.kind in {"graph", "architecture"}:
             ids = {node.id for node in self.objects}
             if len(ids) != len(self.objects) or self.focus not in ids:
@@ -77,8 +95,9 @@ class Diagram(BaseModel):
 class SceneInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     title: str = Field(min_length=1, max_length=100)
-    narration: str = Field(default="", max_length=300)
+    narration: str = Field(default="", max_length=1600)
     diagram: Diagram
+    graph: Stage | None = None
     weight: float = Field(default=1, ge=.5, le=4)
 
 
@@ -96,6 +115,16 @@ class GenerateInput(BaseModel):
     narration: bool = True
     renderer: Literal["auto", "manim", "native", "mixed"] = "auto"
     styles: list[str] = Field(default_factory=list, max_length=5)
+    references: list[str] = Field(default_factory=list, max_length=30)
+    reference_mode: Literal["selected", "approved", "none"] = "approved"
+    visual_strength: float = Field(default=.7, ge=0, le=1)
+    motion_strength: float = Field(default=.7, ge=0, le=1)
+    story_strength: float = Field(default=.7, ge=0, le=1)
+    fps: Literal[24, 30, 60] = 30
+    seed: int = Field(default=0, ge=0, le=2**31-1)
+    planner: Literal["local", "local_model", "gemini"] = "local"
+    narration_speed: float = Field(default=1, ge=.65, le=1.3)
+    draft: bool = False
 
 
 def style_theme(style_ids):
@@ -120,96 +149,181 @@ def identify(topic):
                  if any(word in text for word in keywords)), None)
 
 
-def scripted(content):
-    parts = [" ".join(item.split()) for item in re.split(r"(?<=[.!?])\s+|\n+", content) if item.strip()]
-    beats = []
-    for item in parts:
-        while item:
-            line = item[:240]
-            if len(item) > 240 and " " in line:
-                line = line.rsplit(" ", 1)[0]
-            beats.append({"title": " ".join(line.split()[:6])[:72], "narration": line,
-                          "diagram": {"kind": "card", "text": line}})
-            item = item[len(line):].lstrip()
-    if len(beats) > 14:
-        raise ValueError("Supply a shorter lesson script or a PDF excerpt with up to 14 teaching beats.")
-    return beats
+def conditioning(options, active):
+    selected = list(dict.fromkeys(options.references))
+    if options.reference_mode == "selected" and not selected:
+        raise ValueError("Select at least one reference, or use all approved references.")
+    for ref_id in selected:
+        if not one("SELECT id FROM refs WHERE id=?", (ref_id,)):
+            raise ValueError("A selected reference no longer exists.")
+    if options.reference_mode == "approved" and not selected:
+        pending = list(options.styles)
+        visited = set()
+        while pending:
+            style_id = pending.pop()
+            if style_id in visited:
+                continue
+            visited.add(style_id)
+            style = one("SELECT * FROM styles WHERE id=?", (style_id,))
+            origin = style["data"].get("origin", {}) if style else {}
+            if origin.get("reference"):
+                selected.append(origin["reference"])
+            pending.extend(origin.get("styles", []))
+    chosen = set(selected)
+    sources = set()
+    library = {}
+    if options.reference_mode == "none":
+        return [], {}
+    for family in FAMILIES:
+        for key in active_ids(active, family):
+            candidate = one("SELECT * FROM candidates WHERE id=?", (key,))
+            if not candidate:
+                continue
+            evidence = candidate["evidence"]
+            refs = set(evidence.get("references", []))
+            if evidence.get("reference"):
+                refs.add(evidence["reference"])
+            intersection = refs & chosen if chosen else refs
+            if chosen and not intersection:
+                continue
+            sources.update(intersection)
+            library.setdefault(family, []).append((candidate, intersection))
+    return list(dict.fromkeys(selected)) or sorted(sources), library
 
 
-def storyboard(options, version=None, benchmark=None):
+def condition_scene(scene, options, library, matches):
+    controls = DEFAULTS.copy()
+    trace = []
+    for family, entries in library.items():
+        capability = FAMILIES[family]
+        channel = {"motion": options.motion_strength, "visual": options.visual_strength,
+                   "story": options.story_strength}[capability.channel]
+        if not channel:
+            continue
+        assets = {item["asset"] for item in scene["graph"]["actors"]}
+        if ((family == "scientific_visualisation" and "terrain" not in assets) or
+            (family == "algorithm_animation" and "tree" not in assets and "diagram" not in assets) or
+            (family == "character_movement" and not any(a["motion"]=="walk" for a in scene["graph"]["actors"])) or
+            (family in {"object_motion","shape_transformation"} and not assets & {"orbit","flow","compare","diagram"}) or
+            (family == "scene_transition" and scene["graph"]["transition"]=="cut")):
+            continue
+        ranked = sorted(entries, key=lambda row: (
+            -sum(match["score"] for match in matches if match["ref"] in row[1]),
+            -row[0]["evidence"].get("confidence",.5), row[0]["id"],
+        ))
+        top = ranked[:3]
+        value = sum(row[0]["spec"]["value"] for row in top)/len(top)
+        applied = round(capability.baseline+(value-capability.baseline)*channel,4)
+        controls[capability.control] = applied
+        trace.extend({"candidate": candidate["id"], "family": family, "control": capability.control,
+                      "value": applied, "reference_ids": sorted(refs), "scenes": [
+                          example["scene"] for example in candidate["evidence"].get("examples",[])
+                          if example["reference"] in refs
+                      ][:8]} for candidate,refs in top)
+    scene["controls"] = controls
+    scene["techniques"] = trace
+    if "transition" in controls and trace:
+        scene["graph"]["transition_seconds"] = controls["transition"]
+
+
+def storyboard(options, version=None, benchmark=None, approved_shots=None):
     version = version or current_version()
     learned = version["active"].get("subject_focus")
     candidate = one("SELECT * FROM candidates WHERE id=?", (learned,)) if learned else None
     focus = {**FOCUS_BASE, **(candidate["spec"] if candidate else {})}
     title = options.topic.strip() or "Untitled lesson"
-    concept = benchmark or identify(title)
-    if options.scenes:
-        steps = [scene.model_dump(exclude_defaults=True, exclude_none=True) for scene in options.scenes]
+    concept = benchmark if benchmark in CONCEPTS else identify(title)
+    if options.planner=="gemini":
+        if approved_shots is None:
+            raise ValueError("Review a Gemini storyboard quote and approve it before sending the script.")
+        from .planning import model_steps, narrations
+
+        steps=model_steps(narrations(options.script),approved_shots,title,options.seed)
+        origin="Approved Gemini storyboard"
+    elif options.scenes:
+        steps = []
+        for authored in options.scenes:
+            scene = authored.model_dump(exclude_defaults=True, exclude_none=True)
+            scene.setdefault("narration", "")
+            if authored.graph:
+                scene["graph"] = authored.graph.model_dump()
+            steps.append(scene)
         origin = "User storyboard"
     elif options.script.strip():
-        steps = scripted(options.script)
-        origin = "User-supplied lesson text"
+        planner = LocalPlanner(options.seed) if options.planner == "local" else LocalModelPlanner(options.seed)
+        steps = planner.illustrate(options.script, title, concept)
+        origin = "Local semantic storyboard" if options.planner == "local" else "Local model storyboard"
     elif concept:
         steps = BUILDERS[concept]()
         title = CONCEPTS[concept][0]
         origin = "Checked local concept trace"
     elif options.topic.strip():
-        steps = scripted(
-            f"Start by defining {title}. What problem does it solve?\n"
-            "Work through one small example. Name its inputs and the expected result.\n"
-            "Recall the steps from memory. Check your reasoning on a second example."
-        )
-        origin = "Topic planning scaffold"
+        raise ValueError("Supply a lesson script or storyboard for topics outside the built-in concept traces.")
     else:
         raise ValueError("Enter a topic, lesson text, PDF excerpt or storyboard.")
-    total = options.duration * 30
-    if total < 30 * len(steps):
+    fps = options.fps
+    total = options.duration * fps
+    if total < fps * len(steps):
         raise ValueError("Allow at least one second per storyboard scene.")
     weights = [item.get("weight", 1) for item in steps]
     if not benchmark and options.mode == "worked example" and len(weights) > 2:
         weights = [weight * (1.5 if 0 < i < len(weights)-1 else 1) for i, weight in enumerate(weights)]
     elif not benchmark and options.mode == "revision":
         weights[-1] *= 1.5
-    remaining, start = total - 30*len(steps), 0
+    advanced = any(scene.get("graph") for scene in steps)
+    references, library = conditioning(options, version["active"]) if advanced else ([],{})
+    remaining, start = total - fps*len(steps), 0
     knowledge_matches = {}
-    for index, (scene, weight) in enumerate(zip(steps, weights)):
-        frames = total-start if index == len(steps)-1 else 30 + int(remaining * weight/sum(weights))
+    queries = [
+        f"{title} {scene['title']} {' '.join(scene.get('terms', []))} "
+        f"{'directional focus' if scene['diagram']['kind']=='graph' else scene['diagram']['kind']}"
+        for scene in steps
+    ]
+    matches = search_many(queries,3,references if advanced else None)
+    for index, (scene, weight, scene_matches) in enumerate(zip(steps,weights,matches)):
+        frames = total-start if index == len(steps)-1 else fps + int(remaining * weight/sum(weights))
         diagram = scene["diagram"]
         kind = diagram["kind"]
-        scene_matches = search(f"{title} {scene['title']} {'directional focus' if kind == 'graph' else kind}", 2)
+        if scene.get("graph"):
+            condition_scene(scene, options, library, scene_matches)
         for match in scene_matches:
             knowledge_matches[match["id"]] = match
         scene.update({
-            "ordinal": index+1, "start": start/30, "duration": frames/30, "frames": frames,
+            "ordinal": index+1, "start": start/fps, "duration": frames/fps, "frames": frames,
             "motion": {"primitive": "subject_focus" if kind in {"graph", "architecture"} else "lesson_diagram",
                        "from": diagram.get("previous"), "to": diagram.get("focus"),
                        "candidate": learned if kind in {"graph", "architecture"} else None},
-            "camera": {"type": "fixed", "framing": "fit logical diagram"},
-            "transition": "cut", "narration_range": [start/30, (start+frames)/30],
+            "camera": scene["graph"]["camera"] if scene.get("graph") else {"type": "fixed", "framing": "fit logical diagram"},
+            "transition": scene.get("graph", {}).get("transition", "cut"),
+            "narration_range": [start/fps, (start+frames)/fps],
             "retrieval": scene_matches,
         })
         start += frames
     return {
-        "schema": 1, "title": title, "concept": concept, "source": origin,
-        "duration": options.duration, "fps": 30, "aspect": options.aspect, "quality": options.quality,
+        "schema": 2 if advanced else 1, "title": title, "concept": concept, "source": origin,
+        "duration": options.duration, "fps": fps, "aspect": options.aspect, "quality": options.quality,
         "level": options.level, "teaching_mode": options.mode, "language": options.language,
         "theme": style_theme(options.styles), "styles": options.styles, "focus": focus,
         "knowledge_version": version["id"], "learned_candidate": learned if any(
             step["motion"]["candidate"] for step in steps) else None,
         "retrieval": list(knowledge_matches.values()), "scenes": steps,
+        "conditioning": {"reference_ids": references, "mode": options.reference_mode,
+                         "strengths": {"visual": options.visual_strength,"motion": options.motion_strength,
+                                       "story": options.story_strength}},
+        "seed": options.seed,
     }
 
 
-def create(options, benchmark=None, version_id=None):
+def create(options, benchmark=None, version_id=None, *, key=None, approved_shots=None):
     version = one("SELECT * FROM versions WHERE id=?", (version_id,)) if version_id else current_version()
     if not version:
         raise ValueError("Knowledge version not found.")
-    plan = storyboard(options, version, benchmark)
-    key = uid()
+    plan = storyboard(options, version, benchmark,approved_shots)
+    key = key or uid()
     with db() as connection:
         connection.execute(
             "INSERT INTO generation VALUES(?,?,?,?,?,NULL,NULL,NULL,?,?)",
             (key, plan["title"], version["id"], dump(plan), dump(options.model_dump()), benchmark, now()),
         )
-        job = enqueue("preview", key, connection=connection)
+        job = None if options.draft else enqueue("preview", key, connection=connection)
     return {"id": key, "job": job, "storyboard": plan}

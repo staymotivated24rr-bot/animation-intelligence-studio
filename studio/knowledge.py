@@ -4,7 +4,9 @@ import re
 import numpy as np
 
 from . import upstream
+from .hardware import SCENE_BATCH_SIZE
 from .store import db, decode, dump, enqueue, now, one, rows
+from .techniques import FAMILIES, active_ids, observations as cinematic_observations
 
 LABEL_TERMS = {
     "directional focus": "pan glide translate directional movement arrow tracking follow",
@@ -97,17 +99,37 @@ def position_store(scenes, part="mixed"):
     ])
 
 
-def search(q, limit=8):
-    scenes = rows("SELECT id,ref,idx,start,end,image,vector FROM scenes ORDER BY rowid DESC LIMIT 6000")
-    vector = encode(q)
-    if not any(vector):
-        return []
-    results = position_store(scenes, "text").search(vector, top_k=limit)
-    return [
-        {**{k: v for k, v in scenes[result["scene_index"]].items() if k != "vector"},
-         "score": round(result["score"], 4)}
-        for result in results if result["score"] > 0
-    ]
+def search(q, limit=8, references=None):
+    return search_many([q],limit,references)[0]
+
+
+def search_many(queries, limit=8, references=None):
+    matches = [[] for _ in queries]
+    vectors = [encode(query) for query in queries]
+    if (references is not None and not references) or not any(any(vector) for vector in vectors):
+        return matches
+    clause = " WHERE ref IN (" + ",".join("?" for _ in references) + ")" if references else ""
+    with db() as connection:
+        cursor = connection.execute(
+            "SELECT id,ref,idx,start,end,image,vector FROM scenes" + clause +
+            " ORDER BY rowid DESC LIMIT 6000", references or ()
+        )
+        while batch := cursor.fetchmany(128):
+            scenes = [decode(row) for row in batch]
+            store = position_store(scenes,"text")
+            for index,vector in enumerate(vectors):
+                if not any(vector):
+                    continue
+                matches[index].extend({
+                    **{key:value for key,value in scenes[hit["scene_index"]].items() if key!="vector"},
+                    "score":hit["score"],
+                } for hit in store.search(vector,top_k=limit) if hit["score"]>0)
+                matches[index].sort(key=lambda item:(-item["score"],item["id"]))
+                del matches[index][limit:]
+    for hits in matches:
+        for hit in hits:
+            hit["score"] = round(hit["score"],4)
+    return matches
 
 
 def cluster():
@@ -144,7 +166,7 @@ def technique_id(seed):
     return hashlib.sha256(seed.encode()).hexdigest()[:24]
 
 
-def learn_reference(ref, scenes):
+def legacy_focus(ref, scenes):
     known = rows("SELECT id,ref,vector FROM scenes WHERE ref<>? ORDER BY rowid DESC LIMIT 3000", (ref["id"],))
     store = position_store(known, "visual")
     for scene in scenes:
@@ -169,13 +191,83 @@ def learn_reference(ref, scenes):
         return
 
 
-def add_candidate(key, spec, evidence, connection=None):
+def learn_reference(ref):
+    grouped = {}
+    after = -1
+    count = 0
+    legacy = False
+    while batch := rows("SELECT * FROM scenes WHERE ref=? AND idx>? ORDER BY idx LIMIT ?",
+                        (ref["id"],after,SCENE_BATCH_SIZE)):
+        after = batch[-1]["idx"]
+        count += len(batch)
+        if not legacy and any(
+                {"directional focus","apparent zoom","staged reveal"} & set(scene["observations"]["tags"])
+                for scene in batch):
+            legacy_focus(ref,batch)
+            legacy = True
+        with db() as connection:
+            for scene in batch:
+                obs = scene["observations"]
+                signals = cinematic_observations(scene)
+                for signal in signals:
+                    family = signal["family"]
+                    control = FAMILIES[family]
+                    width = (control.high-control.low)/5
+                    bucket = min(4, int((signal["spec"]["value"]-control.low)/width))
+                    signal["reference"] = ref["id"]
+                    examples = grouped.setdefault(family,{}).setdefault(bucket,[])
+                    examples.append(signal)
+                    if len(examples)>12:
+                        examples.sort(key=lambda item:item["confidence"], reverse=True)
+                        del examples[12:]
+                obs["techniques"] = signals
+                connection.execute("UPDATE scenes SET observations=? WHERE id=?", (dump(obs),scene["id"]))
+    with db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        for family, groups in grouped.items():
+            control = FAMILIES[family]
+            width = (control.high-control.low)/5
+            for bucket, examples in groups.items():
+                representative = max(examples, key=lambda item: item["confidence"])
+                spec = representative["spec"]
+                existing = [decode(row) for row in connection.execute(
+                    "SELECT * FROM candidates WHERE family=? AND status IN ('approved','tested','proposed')", (family,)
+                )]
+                similar = next((item for item in existing if item["spec"].get("schema") == 2 and
+                                abs(item["spec"]["value"]-spec["value"]) <= max(.04,width*.8)), None)
+                samples = sorted(examples, key=lambda item: item["confidence"], reverse=True)[:12]
+                if similar:
+                    evidence = similar["evidence"]
+                    by_scene = {item["scene"]: item for item in evidence.get("examples", []) + samples}
+                    evidence["references"] = sorted({item["reference"] for item in by_scene.values()}
+                                                    | set(evidence.get("references", [])))
+                    evidence["examples"] = list(by_scene.values())[-160:]
+                    connection.execute("UPDATE candidates SET evidence=? WHERE id=?", (dump(evidence), similar["id"]))
+                    continue
+                if abs(spec["value"]-control.baseline) < .035:
+                    continue
+                candidate_id = technique_id(f"v2:{ref['id']}:{family}:{bucket}")
+                evidence = {**representative, "schema": 2, "references": [ref["id"]],
+                            "source": ref["source"], "sha256": ref["hash"], "examples": samples,
+                            "assessment": "Distinct control range" if not existing else "Complementary control range"}
+                add_candidate(candidate_id, spec, evidence, connection, family)
+    return {"scenes": count, "families": sorted(grouped)}
+
+
+def refresh_reference(key):
+    ref = one("SELECT * FROM refs WHERE id=?", (key,))
+    if not ref:
+        raise ValueError("Reference not found.")
+    return learn_reference(ref)
+
+
+def add_candidate(key, spec, evidence, connection=None, family="subject_focus"):
     if connection is None:
         with db() as owned:
-            return add_candidate(key, spec, evidence, owned)
+            return add_candidate(key, spec, evidence, owned, family)
     cursor = connection.execute(
-        "INSERT OR IGNORE INTO candidates VALUES(?,'subject_focus','proposed',?,?,NULL,?)",
-        (key, dump(spec), dump(evidence), now()),
+        "INSERT OR IGNORE INTO candidates VALUES(?,?,'proposed',?,?,NULL,?)",
+        (key, family, dump(spec), dump(evidence), now()),
     )
     if cursor.rowcount:
         enqueue("candidate", key, connection=connection)
@@ -194,12 +286,15 @@ def review(key, action):
         if action != "approve" or candidate["status"] != "tested" or not candidate["result"]["passed"]:
             raise ValueError("Only a candidate with passing implementation and render checks may be approved.")
         previous = decode(connection.execute("SELECT * FROM versions ORDER BY id DESC LIMIT 1").fetchone())
-        active = {**previous["active"], candidate["family"]: key}
+        family = candidate["family"]
+        active = dict(previous["active"])
+        active[family] = key if family == "subject_focus" else [*active_ids(active, family), key]
         cursor = connection.execute(
             "INSERT INTO versions(parent,active,note,created) VALUES(?,?,?,?)",
             (previous["id"], dump(active), f"Approved {candidate['family']} {key[:8]}", now()),
         )
-        connection.execute("UPDATE candidates SET status='approved' WHERE id=?", (key,))
+        evidence = {**candidate["evidence"], "approved_version": cursor.lastrowid}
+        connection.execute("UPDATE candidates SET status='approved',evidence=? WHERE id=?", (dump(evidence), key))
         return cursor.lastrowid
 
 

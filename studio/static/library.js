@@ -117,6 +117,7 @@ async function reference(key) {
         ${video(ref.file, `${ref.meta.width} × ${ref.meta.height} · ${ref.meta.fps} fps · ${clock(ref.meta.duration)}`)}
         ${panel('Processing', related.map((job) => jobRow(job)).join('') || '<p class="muted">No processing history.</p>')}
         ${panel('Analysis and downloads', audio ? `
+          <div class="actions">${action('learn-reference','Extract cinematic techniques',key,'ghost','training')}</div>
           <div class="stack">
             ${checkList({'Audio events': audio.audio_classification, 'Stem separation': audio.stems_status,
                           'Transcription': audio.transcript_status, 'FCP XML': audio.fcp_xml})}
@@ -232,6 +233,8 @@ async function sceneDetail(key, isMotion) {
         ${panel('Color and composition',swatches(obs.palette.map((color) => color.hex)) +
           `<div class="footline">${obs.palette.map((item) => `${escape(item.hex)} · ${Math.round(item.share*100)}%`).join(' / ')}</div>` +
           jsonView('Composition measurements',obs.composition))}
+        ${obs.techniques?.length ? panel('Technique evidence',obs.techniques.map(item=>jsonView(
+          `${item.family.replaceAll('_',' ')} · support ${decimal(item.confidence,2)}`,item)).join('')) : ''}
         ${panel('Motion measurements',checkList({'Frame samples':motion.sample_count,'Feature trajectories':motion.tracks.length,
           'Horizontal direction':decimal(motion.direction[0],4),'Vertical direction':decimal(motion.direction[1],4),
           'Reliable affine estimates':motion.reliable_affine_samples}) +

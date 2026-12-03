@@ -16,6 +16,11 @@ def main(job_id):
         from .analysis import process_reference
 
         process_reference(job["target"], progress)
+    elif job["kind"] == "learn":
+        from .knowledge import refresh_reference
+
+        progress(.15, "Indexing scene evidence")
+        refresh_reference(job["target"])
     elif job["kind"] == "candidate":
         from .render import test_candidate
 
@@ -24,10 +29,19 @@ def main(job_id):
         from .render import produce
 
         produce(job["target"], job["kind"], progress)
+    elif job["kind"] == "scene_preview":
+        from .render import produce_scene
+
+        generation,ordinal=job["target"].rsplit(":",1)
+        produce_scene(generation,int(ordinal),progress)
     elif job["kind"] == "gemini":
         from .providers import gemini_analysis
 
         gemini_analysis(job["target"], job["payload"], progress)
+    elif job["kind"] == "gemini_plan":
+        from .providers import gemini_plan
+
+        gemini_plan(job["target"],job["payload"],progress)
     elif job["kind"] == "renderer":
         from .render import renderer_check
 

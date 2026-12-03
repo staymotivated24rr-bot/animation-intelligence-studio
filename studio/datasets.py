@@ -79,15 +79,26 @@ def export_dataset(key, payload, progress):
                     split = "validation" if scene["hash"] in validation else "train"
                     file = f"{split}/{target.name}"
                     archive.write(target, file)
-                    tags = scene["observations"]["tags"]
-                    caption = " ".join(item["text"] for item in scene["observations"]["transcript"])
-                    if not caption:
-                        caption = "Estimated visual patterns: " + ", ".join(tags) if tags else "Uncaptioned reference segment"
+                    obs=scene["observations"]
+                    tags=obs["tags"]
+                    speech=" ".join(item["text"] for item in obs["transcript"])
+                    reviewed=obs.get("ai_labels",{}).get("terms",[])
+                    motion=obs["motion"]
+                    signals=[item for item in obs.get("techniques",[]) if item["confidence"]>=.60]
+                    caption=" ".join(filter(None,[
+                        "Sampled visual labels: " + "; ".join(reviewed[:6]) if reviewed else "",
+                        "Screen-motion observations: " + ", ".join(tags) if tags else "",
+                        ("Optical-flow 90th percentile: " + str(motion["speed_p90"]) + " frame widths per second."),
+                        "Intersecting speech: " + speech if speech else "",
+                    ]))
                     manifest.append({
                         "file": file, "split": split, "caption": caption, "scene": scene["id"],
                         "sha256": scene["hash"], "source": scene["source"], "rights": scene["rights"],
                         "range": [scene["start"], scene["start"]+segment],
-                        "caption_basis": "Speech transcript" if scene["observations"]["transcript"] else "Local estimates",
+                        "caption_basis": {"speech":bool(speech),"approved_ai_keyframe_labels":bool(reviewed),
+                                          "local_screen_motion":True},
+                        "techniques":[{"family":item["family"],"support":item["confidence"],
+                                       "measured":item["measured"]} for item in signals],
                     })
                 finally:
                     target.unlink(missing_ok=True)

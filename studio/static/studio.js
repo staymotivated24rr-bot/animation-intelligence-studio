@@ -206,6 +206,29 @@ const commands = {
     toast('Full render queued.');
     await render();
   },
+  preview: async (key) => {
+    await request(`/generations/${key}/preview`);
+    toast('Sequence preview queued.');
+    await render();
+  },
+  'scene-preview': async (key) => {
+    const [id,ordinal] = key.split(':');
+    await request(`/generations/${id}/scenes/${ordinal}/preview`);
+    toast('Scene preview queued.');
+    await render();
+  },
+  'scene-regenerate': async (key) => {
+    const [id,ordinal] = key.split(':');
+    const revision = await request(`/generations/${id}/scenes/${ordinal}/revise`,{regenerate:true});
+    await request(`/generations/${revision.id}/scenes/${ordinal}/preview`);
+    toast('Scene revision created and preview queued.');
+    go(`#generator/${revision.id}`);
+  },
+  'learn-reference': async (key) => {
+    await request(`/references/${key}/learn`);
+    toast('Cinematic technique extraction queued.');
+    await render();
+  },
   verify: async (name) => {
     await request(`/renderers/${name}/verify`);
     toast('Renderer verification queued. Watch Training history for progress.');
@@ -263,20 +286,46 @@ const formActions = {
       ...Object.fromEntries(['topic','script','level','mode','aspect','language','renderer'].map((key) => [key,data.get(key)])),
       duration:Number(data.get('duration')), quality:Number(data.get('quality')), narration:data.has('narration'),
       styles:data.getAll('styles'), scenes:[],
+      draft:true, references:data.getAll('references'), reference_mode:data.get('reference_mode'),
+      fps:Number(data.get('fps')), visual_strength:Number(data.get('visual_strength')),
+      motion_strength:Number(data.get('motion_strength')), story_strength:Number(data.get('story_strength')),
+      planner:data.get('planner'), seed:Number(data.get('seed')), narration_speed:Number(data.get('narration_speed')),
     };
+    const scriptFile = data.get('script_file');
+    if (scriptFile?.size) {
+      if (payload.script.trim() || scriptFile.size > 48000) throw new Error('Choose a single script source up to 12,000 characters.');
+      payload.script = await scriptFile.text();
+    }
     const source = data.get('storyboard').trim();
     if (source) {
       const parsed = JSON.parse(source);
       const scenes = Array.isArray(parsed) ? parsed : parsed.scenes;
       if (!Array.isArray(scenes)) throw new Error('Provide a scene array or a storyboard with a scenes array.');
       payload.scenes = scenes.map((scene) => ({
-        title:scene.title, narration:scene.narration, diagram:scene.diagram, weight:scene.weight,
+        title:scene.title, narration:scene.narration, diagram:scene.diagram, weight:scene.weight,graph:scene.graph,
       }));
     }
     const file = data.get('document');
     if (file?.size && (source || payload.script.trim())) throw new Error('Choose one lesson source: PDF, storyboard, or script.');
+    if (source && payload.script.trim()) throw new Error('Choose either a supplied storyboard or a script.');
+    const recording = data.get('recording');
+    if (recording?.size && file?.size) throw new Error('For recorded narration, paste or upload the script text.');
     let generation;
-    if (file?.size) {
+    if (payload.planner === 'gemini') {
+      if (source || file?.size || recording?.size) throw new Error('Gemini planning takes script text. Use the local workflow for PDF, audio, or authored storyboard input.');
+      const quote = await request('/providers/gemini-storyboard/quote',payload);
+      const message = `Estimated US $${quote.estimated_usd.toFixed(5)} for one ${quote.model} request. This sends the title and ${quote.characters} script characters to Google. Reference footage and audio stay local.`;
+      if (!await confirm('Approve Gemini storyboard planning?',message,'Approve and queue')) return;
+      const job = await request(`/providers/gemini-storyboard/approve/${quote.id}`);
+      go(`#generator/${job.generation}`);
+      return;
+    } else if (recording?.size) {
+      const form = new FormData();
+      form.append('recording',recording);
+      form.append('options',JSON.stringify(payload));
+      form.append('boundaries',data.get('boundaries'));
+      generation = await api('/generations/narrated',{method:'POST',body:form});
+    } else if (file?.size) {
       const form = new FormData();
       form.append('document', file);
       form.append('options',JSON.stringify(payload));
@@ -285,6 +334,14 @@ const formActions = {
       generation = await request('/generations',payload);
     }
     go(`#generator/${generation.id}`);
+  },
+  'scene-edit': async (form,data) => {
+    const [id,ordinal]=form.dataset.key.split(':');
+    const graph=data.get('graph');
+    const revision=await request(`/generations/${id}/scenes/${ordinal}/revise`,
+                                 {title:data.get('title'),...(graph ? {graph:JSON.parse(graph)} : {})});
+    toast('Scene revision saved.');
+    go(`#generator/${revision.id}`);
   },
   rate: async (form, data) => {
     const payload = Object.fromEntries(production.ratings.map(([key]) => [key,Number(data.get(key))]));
