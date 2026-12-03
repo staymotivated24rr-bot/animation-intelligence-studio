@@ -36,7 +36,7 @@ export async function training() {
   return heading('Training centre','Review motion-derived candidates, verify their demonstrations, and promote checked components.',
     link('#history','Version history','history')) + `
     <div class="stack">
-      ${panel('A. Reference learning',`<p>Index original reference footage and inspect timestamped evidence from the library.</p><div class="actions">${link('#library','Open reference library','library')}</div>`)}
+      ${panel('A. Reference learning',`<p>Uploaded footage is analysed locally. The generator automatically uses measured motion and composition when analysis is complete.</p><div class="actions">${link('#upload','Upload reference videos','upload')}${link('#library','Open reference library','library')}</div>`)}
       <h2>B. Animation capability learning</h2>
       ${candidatesHTML || panel('Technique candidates',empty('training','No candidates to review',
         'Process uploaded footage or extract cinematic techniques from an indexed reference.',link('#upload','Upload video','upload')))}
@@ -107,8 +107,8 @@ export async function generator(key) {
             ${input('Narration language','language','required pattern="[a-z]{2,3}(-[A-Za-z]{2,8}){0,2}"', 'en-US')}
             ${profiles.length ? select('Style profiles','styles',profiles.map((profile) => [profile.id,profile.name]),null,'multiple') : ''}
           </div>
-          ${select('Reference conditioning','reference_mode',[['approved','All approved references'],['selected','Selected references'],['none','No reference conditioning']],'approved')}
-          ${refs.length ? select('Reference videos','references',refs.map(ref=>[ref.id,ref.name]),null,'multiple') : ''}
+          ${select('Reference conditioning','reference_mode',[['learned','Automatically use analysed videos'],['approved','Use approved techniques'],['selected','Use approved techniques from selected videos'],['none','No reference conditioning']],'learned')}
+          ${refs.some(ref=>ref.status==='done') ? select('Reference videos','references',refs.filter(ref=>ref.status==='done').map(ref=>[ref.id,ref.name]),null,'multiple') : ''}
           <div class="fields three">
             ${input('Visual strength','visual_strength','type="number" min="0" max="1" step=".05"',.7)}
             ${input('Motion strength','motion_strength','type="number" min="0" max="1" step=".05"',.7)}
@@ -132,8 +132,8 @@ export async function generator(key) {
             ${input('Transition strength','transition_strength','type="number" min="0" max="1" step=".05" placeholder="Use storytelling strength"')}
           </div></details>
           <label class="small"><input name="narration" type="checkbox" checked> Generate local narration when an installed voice is available</label>
-          <p class="footline">Review the storyboard before rendering. Approved reference techniques influence cinematic scenes.</p>
-          <div class="actions"><button class="button primary">${icon('play')} Create storyboard</button></div>
+          <div class="actions"><button class="button primary" name="production_action" value="render">${icon('play')} Generate video</button>
+          <button class="button" name="production_action" value="draft">Create storyboard</button></div>
         </form>
       </section>
       ${panel('Render history', runs.length ? `<div class="rows">${runs.map((run) =>
@@ -170,13 +170,14 @@ async function generation(key) {
         ${run.video ? video(run.video,'Full animation') : run.preview ? video(run.preview,'Eight-second preview') :
           panel('Preview',empty('play','Storyboard ready','Inspect individual scenes or render the sequence preview.',
             action('preview','Render sequence preview',key,'primary','play')))}
-        ${run.preview && !run.video ? `<div class="actions">${action('render','Render full animation',key,'primary','play')}</div>` : ''}
+        ${!run.video && !run.jobs.some(job=>job.kind==='render' && ['queued','running'].includes(job.status)) ? `<div class="actions">${action('render','Render full animation',key,'primary','play')}</div>` : ''}
         ${run.video ? `<div class="actions">${link(url(run.video),'MP4','download','primary')}
           ${link(url(prefix+'subtitles.srt'),'Subtitles','download')}${link(url(prefix+'storyboard.json'),'Storyboard JSON','download')}
           ${link(url(prefix+'source.zip'),'Reusable source','download')}</div>` : ''}
         ${run.jobs.length ? panel('Render jobs',run.jobs.map((job) => jobRow(job)).join('')) : ''}
         ${stage ? panel('Render checks',`<div class="stack">${stage.fallback ? `<p class="alert info">${escape(stage.fallback)}</p>` : ''}
           ${checkList(stage.checks)}<p class="muted small">${escape(stage.narration)}</p>
+          ${stage.low_motion_spans_seconds?.length ? `<p class="muted small">Low motion at ${stage.low_motion_spans_seconds.slice(0,5).map(([a,b])=>`${clock(a)}–${clock(b)}`).join(', ')}</p>` : ''}
           ${stage.semantic ? jsonView('Semantic evaluation',stage.semantic) : ''}
           ${(stage.scene_reviews || []).filter(review=>review.baseline.flags.length).map(review=>
             jsonView(`Scene ${review.baseline.scene} review · ${review.selected}`,review)).join('')}
@@ -189,6 +190,7 @@ async function generation(key) {
       <div class="stack">
         ${plan.source === 'Topic planning scaffold' ? `<p class="alert">Topic scaffold. Add lesson text for concept-specific teaching content.</p>` : ''}
         ${panel('Storyboard',`<p class="footline">${escape(plan.source)}${plan.learned_candidate ? ' · Approved motion candidate applied' : ''}</p>
+          ${plan.conditioning?.mode === 'learned' && plan.conditioning.reference_ids.length ? `<div class="actions">${plan.conditioning.reference_ids.map((id,index)=>link(`#library/${escape(id)}`,`Reference ${index+1}`,'library','ghost')).join('')}</div>` : ''}
           <div class="rows">${plan.scenes.map((scene) => `<div class="row">
             <span class="tag mono">${clock(scene.start)}</span><div class="grow"><strong>${escape(scene.title)}</strong><small>${escape(scene.narration)}</small>
             <small class="mono">${escape(scene.graph ? 'Cinematic' : scene.diagram.kind)} · ${decimal(scene.duration,1)}s · ${escape(scene.transition)}</small>

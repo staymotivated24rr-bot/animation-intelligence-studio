@@ -1,12 +1,14 @@
 import hashlib
+import json
 import re
+from statistics import median
 
 import numpy as np
 
 from . import upstream
 from .hardware import SCENE_BATCH_SIZE
 from .store import db, decode, dump, enqueue, now, one, rows
-from .techniques import FAMILIES, active_ids, observations as cinematic_observations
+from .techniques import FAMILIES, active_ids, observations as cinematic_observations, specification
 
 LABEL_TERMS = {
     "directional focus": "pan glide translate directional movement arrow tracking follow",
@@ -135,6 +137,50 @@ def search_many(queries, limit=8, references=None):
         for hit in hits:
             hit["score"] = round(hit["score"],4)
     return matches
+
+
+def learned_references(query, selected):
+    ready = rows(
+        "SELECT refs.id, refs.name, refs.tags FROM refs WHERE EXISTS ("
+        "SELECT 1 FROM jobs WHERE jobs.target=refs.id AND kind='analyze' AND status='done') "
+        "AND EXISTS (SELECT 1 FROM scenes WHERE scenes.ref=refs.id) ORDER BY refs.id"
+    )
+    if selected:
+        available = {ref["id"] for ref in ready}
+        if any(key not in available for key in selected):
+            raise ValueError("Wait for all selected references to finish analysis in the Reference library.")
+        chosen = selected
+    else:
+        terms = set(re.findall(r"\w{3,}", query.casefold()))
+        ids = [ref["id"] for ref in ready]
+        hits = search(query, limit=24, references=ids)
+        scores = {
+            ref["id"]: len(terms & set(re.findall(r"\w{3,}", " ".join([
+                ref["name"], *ref["tags"].values(),
+            ]).casefold()))) for ref in ready
+        }
+        for match in hits:
+            scores[match["ref"]] = max(scores[match["ref"]], match["score"])
+        chosen = sorted(ids, key=lambda key: (-scores[key], key))[:3]
+
+    library = {}
+    for key in chosen:
+        groups = {}
+        for item in rows(
+            "SELECT json_extract(observations,'$.techniques') AS techniques FROM scenes WHERE ref=? "
+            "AND idx % MAX(1, (SELECT COALESCE(MAX(idx),0)/240 + 1 FROM scenes WHERE ref=?))=0 "
+            "ORDER BY idx LIMIT 240", (key, key),
+        ):
+            for signal in json.loads(item["techniques"] or "[]"):
+                if signal["family"] in FAMILIES and signal["confidence"] >= .50:
+                    groups.setdefault(signal["family"], []).append(signal)
+        for family, evidence in groups.items():
+            spec = specification(family, median(item["spec"]["value"] for item in evidence))
+            entry = {"id": f"measured:{key}:{family}", "spec": spec, "evidence": {
+                "confidence": max(item["confidence"] for item in evidence), "examples": evidence[:8],
+            }}
+            library.setdefault(family, []).append((entry, {key}))
+    return chosen, library
 
 
 def cluster():

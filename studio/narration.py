@@ -49,7 +49,12 @@ def phrase_text(text):
 def normalize(source, output, speed=1, seconds=None):
     command=["-v","error","-y"]
     if source:
-        command.extend(["-i",source,"-af",f"atempo={speed:.5f}"+(",apad" if seconds else "")])
+        command.extend(["-i", source])
+        filters = [f"atempo={speed:.5f}"] if speed != 1 else []
+        if seconds is not None:
+            filters.append("apad")
+        if filters:
+            command.extend(["-af", ",".join(filters)])
     else:
         command.extend(["-f","lavfi","-i","anullsrc=r=44100:cl=mono"])
     if seconds is not None:
@@ -95,18 +100,27 @@ def prepare(key, generation, speak):
     if source:
         normalize(source,output,speed)
         total=duration(output)
+        source_seconds = duration(source)
         boundaries=options.get("narration_boundaries") or []
         if boundaries:
             if (len(boundaries)!=len(scenes)+1 or boundaries[0]!=0 or
-                any(a>=b for a,b in zip(boundaries,boundaries[1:])) or abs(boundaries[-1]-duration(source))>.15):
+                any(a>=b for a,b in zip(boundaries,boundaries[1:])) or
+                boundaries[-2] >= source_seconds or abs(boundaries[-1]-source_seconds)>.15):
                 raise ValueError("Provide one boundary per scene plus the final audio end, starting at zero.")
-            bounds=[bound/speed for bound in boundaries[:-1]]+[total]
+            bounds=[bound*total/source_seconds for bound in boundaries[:-1]]+[total]
             method="Uploaded audio with user-supplied scene boundaries"
         else:
             counts=[max(1,len(scene["narration"].split())) for scene in scenes]
             bounds=[0]+[total*sum(counts[:i])/sum(counts) for i in range(1,len(scenes))]+[total]
             method="Uploaded audio duration with estimated word-count allocation"
-        frames=[max(1,round(b*fps)-round(a*fps)) for a,b in zip(bounds,bounds[1:])]
+        last = round(total*fps)
+        if last < len(scenes) or total > 240:
+            raise ValueError("Adjusted narration must fit within 240 seconds and allow at least one frame per scene.")
+        cuts = [0]
+        for index, seconds in enumerate(bounds[1:-1], 1):
+            cuts.append(min(last-len(scenes)+index, max(cuts[-1]+1, round(seconds*fps))))
+        cuts.append(last)
+        frames=[b-a for a,b in zip(cuts,cuts[1:])]
         apply_alignment(original, [[(scene["narration"],0,frames[i]/fps)] for i,scene in enumerate(scenes)],frames,method)
         status=method
     else:

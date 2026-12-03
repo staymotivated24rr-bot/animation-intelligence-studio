@@ -8,6 +8,7 @@ from studio.analysis import process_reference
 from studio.knowledge import cluster, search
 from studio.media import run_media
 from studio.references import ingest
+from studio.storyboard import GenerateInput, storyboard
 
 
 def make_reference(directory):
@@ -60,3 +61,12 @@ def test_real_reference_analysis_and_resumption(tmp_path, monkeypatch):
     assert len(store.rows("SELECT id FROM scenes")) == 2
     assert store.rows("SELECT id,family FROM candidates ORDER BY id") == candidates
     assert progress[-1][0] >= .9
+
+    options = GenerateInput(topic="Backtracking", script="At the maze junction, try the left branch.")
+    assert storyboard(options)["conditioning"]["reference_ids"] == []
+    store.write("UPDATE jobs SET status='done' WHERE id=?", (ref["job"],))
+    learned = storyboard(options)
+    assert learned["conditioning"]["reference_ids"] == [ref["id"]]
+    assert learned["theme"] != storyboard(options.model_copy(update={"reference_mode":"none"}))["theme"]
+    traces = learned["scenes"][0]["techniques"]
+    assert traces and all(item["source"] == "Indexed footage" and ref["id"] in item["reference_ids"] for item in traces)

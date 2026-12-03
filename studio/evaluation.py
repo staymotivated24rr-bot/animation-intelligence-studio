@@ -95,13 +95,14 @@ def filter_semantics(storyboard, phases):
             "scope": "Size exclusion and narrated event order. Material-specific claims remain for review."}
 
 
-def inspect_video(file, plan, expected_seconds):
+def inspect_video(file, plan, expected_seconds, expect_audio=False):
     meta = probe(file)
     cap = open_cpu_capture(file)
     sampled, blank, differences, within_scene_jumps = 0, 0, [], []
     cuts = {round(scene["start"]*plan["fps"]) for scene in plan["scenes"]}
     aspect = (meta["width"], meta["height"])
     previous = None
+    still_since, still_anchor, holds = 0, None, []
     try:
         while True:
             ok, frame = cap.read()
@@ -111,6 +112,13 @@ def inspect_video(file, plan, expected_seconds):
             small = cv2.resize(frame, (96, 54), interpolation=cv2.INTER_AREA)
             gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
             blank += int(float(np.std(gray)) < 2.0)
+            body = gray[9:]
+            index = sampled - 1
+            new_scene = index in cuts
+            if new_scene or still_anchor is None or np.count_nonzero(cv2.absdiff(body, still_anchor) > 8) >= 8:
+                if index-still_since >= plan["fps"]:
+                    holds.append([round(still_since/plan["fps"], 3), round(index/plan["fps"], 3)])
+                still_since, still_anchor = index, body
             if previous is not None:
                 difference = float(np.mean(cv2.absdiff(gray, previous)))
                 differences.append(difference)
@@ -119,6 +127,8 @@ def inspect_video(file, plan, expected_seconds):
             previous = gray
     finally:
         cap.release()
+    if sampled-still_since >= plan["fps"]:
+        holds.append([round(still_since/plan["fps"], 3), round(sampled/plan["fps"], 3)])
     expected_frames = round(expected_seconds * plan["fps"])
     canvas_w, canvas_h = CANVASES[plan["aspect"]]
     text = [item for scene in plan["scenes"] for item in drawing(plan, scene, 0) if item[0] == "text"]
@@ -137,6 +147,10 @@ def inspect_video(file, plan, expected_seconds):
         "no near-uniform frames": sampled > 0 and blank == 0,
         "text anchors inside canvas": onscreen,
     }
+    if expect_audio:
+        checks["audio starts with video"] = meta["audio_start"] is not None and abs(meta["audio_start"]) <= 1/plan["fps"]
+        checks["audio spans the rendered video"] = (meta["audio_duration"] is not None and
+            abs(meta["audio_duration"]-expected_seconds) <= max(.05, 2/plan["fps"]))
     from .cinematic import graph_checks
 
     return {
@@ -144,6 +158,8 @@ def inspect_video(file, plan, expected_seconds):
         "duration": meta["duration"], "width": meta["width"], "height": meta["height"],
         "native_text_bounds_warnings": list(dict.fromkeys(clipped)),
         "within_scene_luma_jump_times": within_scene_jumps[:50],
+        "low_motion_spans_seconds": holds[:50],
+        "audio_stream_seconds": meta["audio_duration"],
         "primitive_checks": run_checks(plan.get("focus", FOCUS_BASE)),
         "continuity_mean_luma_change": round(float(np.mean(differences)), 4) if differences else None,
         "continuity_p95_luma_change": round(float(np.percentile(differences, 95)), 4) if differences else None,

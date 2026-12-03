@@ -59,6 +59,7 @@ def probe(file, check_type=False):
     video = next((s for s in streams if s["codec_type"] == "video"
                   and not s.get("disposition", {}).get("attached_pic")), None)
     fmt = info.get("format", {})
+    audio = next((s for s in streams if s["codec_type"] == "audio"), None)
     if not video:
         raise ValueError("The file does not contain a video stream.")
     containers = set(fmt.get("format_name", "").split(","))
@@ -85,7 +86,9 @@ def probe(file, check_type=False):
         raise ValueError("Unsupported video dimensions.")
     return {
         "duration": duration, "fps": round(fps, 5), "width": width, "height": height,
-        "codec": video.get("codec_name"), "audio": any(s["codec_type"] == "audio" for s in streams),
+        "codec": video.get("codec_name"), "audio": audio is not None,
+        "audio_start": float(audio["start_time"]) if audio and audio.get("start_time") not in (None, "N/A") else None,
+        "audio_duration": float(audio["duration"]) if audio and audio.get("duration") not in (None, "N/A") else None,
         "frames": int(video["nb_frames"]) if video.get("nb_frames", "").isdigit() else None,
         "container": fmt.get("format_name", ""), "bytes": file.stat().st_size,
     }

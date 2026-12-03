@@ -329,12 +329,14 @@ def from_pdf(
 
 @api.post("/generations/{key}/render")
 def request_render(key: str):
-    item = required("SELECT * FROM generation WHERE id=?", (key,), "Generation not found.")
-    if not item["preview"]:
-        raise ValueError("Render and review the eight-second preview before starting the full video.")
-    if item["video"]:
-        return {"rendered": True}
-    return {"job": enqueue("render", key)}
+    with db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        item = connection.execute("SELECT video FROM generation WHERE id=?", (key,)).fetchone()
+        if not item:
+            raise HTTPException(404, "Generation not found.")
+        if item["video"]:
+            return {"rendered": True}
+        return {"job": enqueue("render", key, connection=connection)}
 
 
 @api.post("/generations/{key}/feedback")

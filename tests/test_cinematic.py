@@ -1,14 +1,16 @@
 from io import BytesIO
+import re
 from types import SimpleNamespace
 
 import pytest
 from PIL import ImageChops
 
 from studio import store
-from studio.cinematic import fingerprint, graph_checks
+from studio.cinematic import action_progress, fingerprint, graph_checks, world_transform
 from studio.knowledge import add_candidate, review, rollback, search
 from studio.native import render_frame
 from studio.narration import prepare
+from studio.render import test_candidate as render_candidate
 from studio.revisions import SceneRevision, revise
 from studio.storyboard import GenerateInput, create, storyboard
 from studio.techniques import specification
@@ -93,3 +95,42 @@ def test_timed_audio_extends_instead_of_accelerating(studio_data):
     assert abs(plan["duration"]-15)<2/30 and track.is_file()
     assert "user-supplied" in status
     assert abs(plan["scenes"][-1]["speech"][-1]["end"]-plan["duration"])<.00001
+
+
+def test_walk_starts_on_action_cue_and_preserves_position_between_scenes(studio_data):
+    plan = storyboard(GenerateInput(topic="Backtracking", script=SCRIPT, narration=False))
+    shots = plan["scenes"]
+    for first, second in zip(shots, shots[1:]):
+        assert world_transform(first["graph"], 1)["guide"] == world_transform(second["graph"], 0)["guide"]
+    walk = shots[1]
+    start = walk["start"]
+    walk["speech"] = [{"text": "Watch the guide.", "start": start, "end": start + .6},
+                      {"text": "Try the left branch.", "start": start + .6, "end": start + 2}]
+    cue = re.compile("Try")
+    before = action_progress(walk, .4, cue)
+    during = action_progress(walk, 1.4, cue)
+    after = action_progress(walk, 2.1, cue)
+    assert before == 0 and 0 < during < 1 and after == 1
+    guide_x = [world_transform(walk["graph"], .5, progress)["guide"][0] for progress in (before, during, after)]
+    assert guide_x[0] > guide_x[1] > guide_x[2]
+
+
+def test_regenerated_backtracking_scene_keeps_camera_endpoints(studio_data):
+    run = create(GenerateInput(topic="Backtracking", script=SCRIPT, narration=False, draft=True))
+    row = store.one("SELECT * FROM generation WHERE id=?", (run["id"],))
+    original = run["storyboard"]["scenes"][1]["graph"]
+    changed = revise(row, 2, SceneRevision(regenerate=True))["storyboard"]["scenes"][1]["graph"]
+    assert changed["camera"][0] == original["camera"][0]
+    assert changed["camera"][-1] == original["camera"][-1]
+    assert changed["camera"][1] != original["camera"][1]
+    assert world_transform(changed, 1)["guide"] == world_transform(original, 1)["guide"]
+
+
+@pytest.mark.parametrize(("family", "value"), [("character_movement", .8), ("camera_movement", .7),
+                                               ("scene_transition", .65)])
+def test_candidate_demonstration_exercises_the_behavior(studio_data, family, value):
+    key = add_candidate(family, specification(family, value), {}, family=family)
+    render_candidate(key, lambda *_: None)
+    result = store.one("SELECT * FROM candidates WHERE id=?", (key,))
+    assert result["status"] == "tested", result["result"]
+    assert result["result"]["changed_sample_frames"] > 0

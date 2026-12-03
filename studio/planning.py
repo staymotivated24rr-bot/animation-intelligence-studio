@@ -54,29 +54,31 @@ def actor(identifier, asset, x, y, *, role="", size=.3, layer="stage", depth=1, 
                  motion=motion, keyframes=path or [Pose(t=0, x=x, y=y)], parent=parent, mask=mask)
 
 
-def build_stage(asset, narrative, index, seed=0):
+def build_stage(asset, narrative, index, seed=0, *, route=None):
     landscape = {"tree":"landscape", "terrain":"mountains", "orbit":"starfield"}.get(asset, "laboratory")
-    gesture = (("walk" if narrative in {"choose", "return", "explore", "arrival"} else "point")
-               if asset == "tree" else "point" if asset in {"flow","compare","diagram","terrain"} else "think")
-    x1, x2 = (.17, .31) if narrative != "return" else (.32, .16)
-    if gesture != "walk":
-        x2 = x1
+    stations = {"junction": .17, "left": .10, "dead": .085, "right": .25, "goal": .29}
+    positions = [stations.get(node, .17) for node in route] if route else [.17, .17]
+    gesture = "walk" if len(set(positions)) > 1 else "point"
+    guide_path = [Pose(t=i/max(1,len(positions)-1), x=x, y=.83) for i,x in enumerate(positions)]
     actors = [
         actor("backdrop", landscape, .5, .48, layer="background", depth=.15, size=1),
         actor("ground", "trail", .50, .81, layer="background", depth=1.35, size=1),
         actor("subject", asset, .64, .52, size=.58, motion="reveal", mask="progressive"),
-        actor("guide", "explorer", x1, .83, size=.27, motion=gesture, depth=1.18,
-              path=[Pose(t=0,x=x1,y=.83,ease="linear"), Pose(t=1,x=x2,y=.83,ease="linear")]),
-        actor("instrument", "instrument", .03, -.10, parent="guide", depth=1.18, size=.065),
+        actor("guide", "explorer", positions[0], .83, role="demonstrator", size=.27, motion=gesture, depth=1.18,
+              path=guide_path),
         actor("atmosphere", "particle_field", .53, .5, layer="foreground", depth=1.42, size=1, motion="orbit"),
     ]
     if asset == "size_filter":
         actors = [actor("backdrop", "laboratory", .5, .5, layer="background", depth=.15, size=1),
                   actor("subject", asset, .50, .54, size=.72, motion="reveal")]
-    transition = "cut" if index == 0 else {"return":"wipe","arrival":"match", "condense":"dissolve",
-                                         "descend":"morph"}.get(narrative,"dissolve")
-    pan = -.042 if narrative == "return" else .036 + (seed % 5)*.002
-    camera = [Pose(t=0,x=0,y=0,scale=1), Pose(t=1,x=pan,y=-.01,scale=1.06)]
+    transition = "cut" if index == 0 or asset == "tree" else "dissolve"
+    pan = .036 + (seed % 5)*.002
+    camera = [Pose(t=0,x=0,y=0,scale=1)]
+    if asset == "tree" and gesture == "walk":
+        # A short push-in draws attention to the action and returns to shared framing at the cut.
+        camera.extend([Pose(t=.5, x=pan*.45, y=-.008, scale=1.035), Pose(t=1, x=0, y=0)])
+    elif asset != "tree":
+        camera.append(Pose(t=1,x=pan,y=-.01,scale=1.06))
     if asset == "size_filter":
         camera = camera[:1]
         transition = "cut"
@@ -187,7 +189,8 @@ class LocalPlanner:
             scene_name = titles.get(phase) or ("The choice point" if asset == "tree" else
                          "Wind crosses a ridge" if asset == "terrain" else " ".join(labels(chunk, 6)).capitalize())
             steps.append({"title": scene_name[:85] or title, "narration": chunk, "diagram": diagram,
-                          "graph": build_stage(asset, phase, index, self.seed), "intent": phase,
+                          "graph": build_stage(asset, phase, index, self.seed,
+                                               route=route if asset == "tree" else None), "intent": phase,
                           "terms": labels(chunk, 8), "weight": max(.5, len(words(chunk))/7)})
         return steps
 

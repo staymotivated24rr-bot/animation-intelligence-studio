@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .concepts import BUILDERS, CONCEPTS
 from .drawing import DEFAULT_THEME
-from .knowledge import current_version, search_many
+from .knowledge import current_version, learned_references, search_many
 from .mechanisms import FILTER_PHASES
 from .planning import LocalModelPlanner, LocalPlanner
 from .primitives import FOCUS_BASE
@@ -123,7 +123,7 @@ class GenerateInput(BaseModel):
     renderer: Literal["auto", "manim", "native", "mixed"] = "auto"
     styles: list[str] = Field(default_factory=list, max_length=5)
     references: list[str] = Field(default_factory=list, max_length=30)
-    reference_mode: Literal["selected", "approved", "none"] = "approved"
+    reference_mode: Literal["learned", "selected", "approved", "none"] = "learned"
     visual_strength: float = Field(default=.7, ge=0, le=1)
     motion_strength: float = Field(default=.7, ge=0, le=1)
     story_strength: float = Field(default=.7, ge=0, le=1)
@@ -138,18 +138,26 @@ class GenerateInput(BaseModel):
     draft: bool = False
 
 
-def style_theme(style_ids):
+def style_theme(style_ids, reference_ids=(), strength=.7):
     colors = []
     for key in style_ids:
         style = one("SELECT * FROM styles WHERE id=?", (key,))
         if not style:
             raise ValueError("A selected style profile does not exist.")
         colors.extend(style["data"].get("palette", []))
+    automatic = not style_ids and bool(reference_ids)
+    if automatic:
+        for key in reference_ids:
+            if style := one("SELECT data FROM styles WHERE id=?", (key,)):
+                colors.extend(style["data"].get("palette", []))
     theme = DEFAULT_THEME.copy()
     colors = [color for color in dict.fromkeys(colors) if re.fullmatch(r"#[0-9a-fA-F]{6}", color)]
     for key, color in zip(("accent", "secondary"), colors):
         rgb = [int(color[index:index+2], 16) for index in (1, 3, 5)]
         rgb = [round(value*.55+255*.45) for value in rgb]
+        if automatic:
+            baseline = [int(theme[key][index:index+2], 16) for index in (1, 3, 5)]
+            rgb = [round(a+(b-a)*strength) for a,b in zip(baseline,rgb)]
         theme[key] = "#" + "".join(f"{value:02x}" for value in rgb)
     return theme
 
@@ -160,7 +168,7 @@ def identify(topic):
                  if any(word in text for word in keywords)), None)
 
 
-def conditioning(options, active):
+def conditioning(options, active, query=""):
     selected = list(dict.fromkeys(options.references))
     if options.reference_mode == "selected" and not selected:
         raise ValueError("Select at least one reference, or use all approved references.")
@@ -185,6 +193,11 @@ def conditioning(options, active):
     library = {}
     if options.reference_mode == "none":
         return [], {}
+    if options.reference_mode == "learned":
+        references, library = learned_references(query, selected)
+        if references:
+            return references, library
+        # Existing workspaces can still use their versioned library before importing footage.
     for family in FAMILIES:
         for key in active_ids(active, family):
             candidate = one("SELECT * FROM candidates WHERE id=?", (key,))
@@ -223,7 +236,7 @@ def condition_scene(scene, options, library, matches):
             continue
         if ((family == "scientific_visualisation" and not assets & {"terrain", "size_filter"}) or
             (family == "algorithm_animation" and "tree" not in assets and "diagram" not in assets) or
-            (family == "character_movement" and not any(a["motion"]=="walk" for a in scene["graph"]["actors"])) or
+            (family == "character_movement" and not any(a["motion"] in {"walk", "run"} for a in scene["graph"]["actors"])) or
             (family == "character_expression" and "explorer" not in assets) or
             (family == "camera_movement" and len(scene["graph"]["camera"]) <= 1) or
             (family == "object_easing" and not assets & {"flow", "compare", "diagram"}) or
@@ -239,7 +252,8 @@ def condition_scene(scene, options, library, matches):
         applied = round(capability.baseline+(value-capability.baseline)*channel,4)
         controls[capability.control] = applied
         trace.extend({"candidate": candidate["id"], "family": family, "control": capability.control,
-                      "value": applied, "reference_ids": sorted(refs), "scenes": [
+                      "value": applied, "reference_ids": sorted(refs),
+                      "source": "Indexed footage" if candidate["id"].startswith("measured:") else "Approved technique", "scenes": [
                           example["scene"] for example in candidate["evidence"].get("examples",[])
                           if example["reference"] in refs
                       ][:8]} for candidate,refs in top)
@@ -294,7 +308,7 @@ def storyboard(options, version=None, benchmark=None, approved_shots=None):
     elif not benchmark and options.mode == "revision":
         weights[-1] *= 1.5
     advanced = any(scene.get("graph") for scene in steps)
-    references, library = conditioning(options, version["active"]) if advanced else ([],{})
+    references, library = conditioning(options, version["active"], f"{title} {options.script}") if advanced else ([],{})
     remaining, start = total - fps*len(steps), 0
     knowledge_matches = {}
     queries = [
@@ -303,12 +317,15 @@ def storyboard(options, version=None, benchmark=None, approved_shots=None):
         for scene in steps
     ]
     matches = search_many(queries,3,references if advanced else None)
+    # A lesson uses the same learned visual language across shots, with controls gated by each shot's assets.
+    conditioning_matches = max(matches, key=lambda hits: sum(hit["score"] for hit in hits))
     for index, (scene, weight, scene_matches) in enumerate(zip(steps,weights,matches)):
         frames = total-start if index == len(steps)-1 else fps + int(remaining * weight/sum(weights))
         diagram = scene["diagram"]
         kind = diagram["kind"]
         if scene.get("graph"):
-            condition_scene(scene, options, library, scene_matches)
+            condition_scene(scene, options, library,
+                            conditioning_matches if options.reference_mode == "learned" else scene_matches)
         for match in scene_matches:
             knowledge_matches[match["id"]] = match
         scene.update({
@@ -326,7 +343,8 @@ def storyboard(options, version=None, benchmark=None, approved_shots=None):
         "schema": 2 if advanced else 1, "title": title, "concept": concept, "source": origin,
         "duration": options.duration, "fps": fps, "aspect": options.aspect, "quality": options.quality,
         "level": options.level, "teaching_mode": options.mode, "language": options.language,
-        "theme": style_theme(options.styles), "styles": options.styles, "focus": focus,
+        "theme": style_theme(options.styles, references if options.reference_mode == "learned" else (),
+                             options.visual_strength), "styles": options.styles, "focus": focus,
         "knowledge_version": version["id"], "learned_candidate": learned if any(
             step["motion"]["candidate"] for step in steps) else None,
         "retrieval": list(knowledge_matches.values()), "scenes": steps,

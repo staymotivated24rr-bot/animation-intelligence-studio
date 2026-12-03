@@ -27,9 +27,11 @@ def revise(generation, ordinal, change):
         if not asset:
             raise ValueError("Choose or edit a valid subject in the scene graph.")
         attempt=scene.get("revision",0)+1
-        scene["graph"]=build_stage(asset,scene.get("intent","establish"),ordinal-1,plan.get("seed",0)+attempt)
+        scene["graph"]=build_stage(asset,scene.get("intent","establish"),ordinal-1,plan.get("seed",0)+attempt,
+                                   route=scene.get("diagram", {}).get("semantic", {}).get("route"))
         shift = (-.09,.085,-.045)[(attempt-1)%3]
-        for frame in scene["graph"]["camera"][1:]:
+        camera = scene["graph"]["camera"]
+        for frame in (camera[1:-1] if asset == "tree" else camera[1:]):
             frame["x"] += shift
             frame["scale"] += (.055,.02,.09)[(attempt-1)%3]
         for actor in scene["graph"]["actors"]:

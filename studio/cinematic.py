@@ -1,16 +1,27 @@
 """Procedural vector artwork and scene-graph playback."""
 
 import math
+import re
 from hashlib import sha256
 
 from .drawing import CANVASES, arrow, lerp, transparent_color
-from .mechanisms import BARRIER_HALF_WIDTH, LARGE_RADIUS, PORE_RADIUS, SMALL_RADIUS, filter_positions
+from .mechanisms import BARRIER_HALF_WIDTH, BLOCK, LARGE_RADIUS, PASS, PORE_RADIUS, SMALL_RADIUS, filter_positions
 from .primitives import character, easing, gait
 
 CATALOG = ("landscape", "mountains", "laboratory", "starfield", "trail", "explorer", "tree",
            "terrain", "flow", "orbit", "compare", "diagram", "instrument", "cloud",
            "particle_field", "marker", "grid", "machine", "building", "sphere", "size_filter")
 CAPTION_FAMILIES = {"tree": ("Junction", "Left branch", "Dead end", "Right branch", "Goal")}
+ACTION_CUES = {
+    "choose": r"choose|chooses|follow\w*|tr(?:y|ies)|left",
+    "obstacle": r"dead[ -]end|fails?|blocked|ends?",
+    "return": r"backtrack\w*|return\w*|retrac\w*|undo\w*|rewind\w*",
+    "explore": r"alternative|right|another branch|next branch",
+    "arrival": r"reach\w*|goal|solution|exit",
+    "rise": r"ris(?:e|es|ing)|lift\w*|ascen\w*",
+    "condense": r"condens\w*|cloud\w*|rain\w*",
+    "descend": r"descend\w*|sink\w*|leeward",
+}
 
 
 def interpolate(keyframes, time):
@@ -25,10 +36,11 @@ def interpolate(keyframes, time):
     return last["x"], last["y"], last.get("scale",1), last.get("angle",0)
 
 
-def world_transform(graph, time):
+def world_transform(graph, time, action=None):
     transforms = {}
     for actor in graph["actors"]:
-        x, y, scale, angle = interpolate(actor["keyframes"], time)
+        clock = action if action is not None and actor.get("role") == "demonstrator" else time
+        x, y, scale, angle = interpolate(actor["keyframes"], clock)
         if actor.get("parent"):
             px, py, parent_scale, parent_angle = transforms[actor["parent"]]
             rotation = math.radians(parent_angle)
@@ -37,6 +49,40 @@ def world_transform(graph, time):
             x, y, scale, angle = px+dx*parent_scale, py+dy*parent_scale, scale*parent_scale, angle+parent_angle
         transforms[actor["id"]] = (x,y,scale,angle)
     return transforms
+
+
+def action_progress(scene, seconds, cue=None, emphasis=.5):
+    speech = scene.get("speech", [])
+    start = scene["start"]
+    end = start + scene["duration"]
+    if speech:
+        start, end = speech[0]["start"], speech[-1]["end"]
+        if cue:
+            for phrase in speech:
+                match = cue.search(phrase["text"])
+                if match:
+                    start, end = phrase["start"], phrase["end"]
+                    # A phrase has measured boundaries. The cue's position inside it is estimated.
+                    start += (end-start) * min(.65, match.start() / max(1, len(phrase["text"])))
+                    break
+    start -= scene["start"]
+    end -= scene["start"]
+    end = min(scene["duration"], end + (end-start) * (.12 - .24 * emphasis))
+    return max(0, min(1, (seconds-start)/max(.04, end-start)))
+
+
+def guide_distance(keyframes, progress):
+    distance = 0
+    direction = 1
+    position = interpolate(keyframes, progress)[0]
+    for a, b in zip(keyframes, keyframes[1:]):
+        dx = b["x"] - a["x"]
+        if dx:
+            direction = -1 if dx < 0 else 1
+        if progress <= b["t"]:
+            return distance + abs(position-a["x"]), direction == -1
+        distance += abs(dx)
+    return distance, direction == -1
 
 
 def safe_label(label, length=28):
@@ -116,7 +162,7 @@ def environment(cmd, asset, w, h, shift, theme, lighting, depth):
             line(cmd,(0,y),(w,y),"#263f51",1)
 
 
-def explorer(cmd,x,y,scale,phase,asset,travel,style,theme,reverse=False):
+def explorer(cmd,x,y,scale,phase,asset,travel,style,theme,reverse=False,action=None):
     direction = -1 if reverse else 1
     if asset in {"walk","run"}:
         stride = style["stride"]
@@ -124,7 +170,9 @@ def explorer(cmd,x,y,scale,phase,asset,travel,style,theme,reverse=False):
         virtual = abs(travel)/max(.1,scale)*period/(length*stride)
         pose = gait(virtual,asset,stride_scale=stride)
     else:
-        pose = character(phase,"jump" if asset=="jump" else "breathe")
+        pose = character(phase,"jump" if asset=="jump" else "static")
+        if asset != "jump":
+            pose["hip"] = (0, 71 - 2 * math.sin(phase * math.tau / 1.55))
     hip = pose["hip"]
     motion_x = hip[0]
     def p(dx,dy):
@@ -141,9 +189,16 @@ def explorer(cmd,x,y,scale,phase,asset,travel,style,theme,reverse=False):
     box(cmd,torso[0]-21*scale,torso[1]-15*scale,44*scale,47*scale,11*scale,"#bf825d","#edb480",2)
     box(cmd,torso[0]-27*scale,torso[1]-9*scale,13*scale,31*scale,4*scale,"#496674")
     line(cmd,(torso[0]-16*scale,torso[1]+18*scale),(torso[0]+17*scale,torso[1]+18*scale),"#704e49",3*scale)
-    reach = 38 if asset in {"point","celebrate","react"} else 14+math.sin(phase*math.tau)*8
+    if action is not None and asset in {"point", "think", "react", "celebrate"}:
+        lift = math.sin(math.pi * action) ** .65
+        reach = 10 + 29 * lift + 2 * math.sin(phase * math.tau / 1.4)
+        height = lerp(24, {"point": -13, "think": -28, "react": -34, "celebrate": -50}[asset], lift)
+    else:
+        swing = virtual / period if asset in {"walk", "run"} else phase
+        reach = 38 if asset in {"point","celebrate","react"} else 14+math.sin(swing*math.tau)*12
+        height = {"point":-7,"celebrate":-45,"react":-24}.get(asset,20)
     elbow=(torso[0]+direction*reach*.56*scale,torso[1]+12*scale)
-    hand=(torso[0]+direction*reach*scale,torso[1]+({"point":-7,"celebrate":-45,"react":-24}.get(asset,20))*scale)
+    hand=(torso[0]+direction*reach*scale,torso[1]+height*scale)
     line(cmd,torso,elbow,"#edb480",10*scale)
     line(cmd,elbow,hand,"#edb480",9*scale)
     circle(cmd,*hand,5*scale,"#f7d1a0")
@@ -180,8 +235,7 @@ def tree(cmd,x,y,size,time,scene,style,theme,reveal=1):
             circle(cmd,*pos,radius*scale,"#253745",color,2)
         if scale>.65:
             text(cmd,pos[0],pos[1]+radius+size*.055,CAPTION_FAMILIES["tree"][i],max(8,min(18,size*.054)),ink(theme))
-    duration = max(.18,style["reveal"])
-    progress = min(1, max(0,time/duration))
+    progress = time
     segments = max(1,len(route)-1)
     i = min(segments-1,int(progress*segments))
     t = easing(progress*segments-i)
@@ -189,13 +243,13 @@ def tree(cmd,x,y,size,time,scene,style,theme,reveal=1):
     position = (lerp(a[0],b[0],t),lerp(a[1],b[1],t))
     for n in range(i):
         if route[n] in positions and route[n+1] in positions:
-            line(cmd,positions[route[n]],positions[route[n+1]],"#fbc985",max(2,size*.011))
+            line(cmd,positions[route[n]],positions[route[n+1]],theme["accent"],max(2,size*.011))
     if scene.get("intent") == "recap" and route[-1] == "goal":
-        line(cmd, positions["junction"], positions["right"], "#fbc985", max(2, size*.011))
-        line(cmd, positions["right"], positions["goal"], "#fbc985", max(2, size*.011))
+        line(cmd, positions["junction"], positions["right"], theme["accent"], max(2, size*.011))
+        line(cmd, positions["right"], positions["goal"], theme["accent"], max(2, size*.011))
     if a != b:
-        arrow(cmd,a,position,"#f5c384",max(2,size*.014))
-    circle(cmd,*position,max(4,size*.038),"#f7d7a3","#fff0cc",3)
+        arrow(cmd,a,position,theme["accent"],max(2,size*.014))
+    circle(cmd,*position,max(4,size*.038),theme["accent"],"#fff0cc",3)
 
 
 def terrain(cmd,x,y,size,time,scene,style,theme):
@@ -210,7 +264,7 @@ def terrain(cmd,x,y,size,time,scene,style,theme):
     states = [(x-s*.48,y+s*.01),(x-s*.20,y-s*.18),(x-s*.02,y-s*.44),(x+s*.43,y+.04*s)]
     data = scene["diagram"].get("semantic",{})
     a,b = int(data.get("from",0)),int(data.get("to",0))
-    phase = easing(min(1,time/max(.23,style["process"])))
+    phase = easing(time)
     start,end = states[a],states[b]
     cloud=(lerp(start[0],end[0],phase),lerp(start[1],end[1],phase))
     for i in range(3):
@@ -234,9 +288,9 @@ def relation(cmd,asset,x,y,size,time,scene,style,theme):
     labels = scene["diagram"].get("semantic",{}).get("labels",[])[:4]
     if asset=="orbit":
         circle(cmd,x,y,size*.31,None,"#738494",2)
-        circle(cmd,x,y,size*.095,"#f1bc81")
+        circle(cmd,x,y,size*.095,theme["accent"])
         angle=time*math.tau*(.8+style["travel"])
-        circle(cmd,x+size*.31*math.cos(angle),y+size*.31*math.sin(angle),size*.052,"#b2cfbb","#e9f1dd",2)
+        circle(cmd,x+size*.31*math.cos(angle),y+size*.31*math.sin(angle),size*.052,theme["secondary"],"#e9f1dd",2)
         return
     if asset=="diagram" and "semantic" not in scene["diagram"]:
         from .drawing import arrays, cycle, graph, grids, table
@@ -261,11 +315,12 @@ def relation(cmd,asset,x,y,size,time,scene,style,theme):
         labels = [labels[0], "Observed change"]
     count = len(labels)
     vertices = [(x+size*(i/(count-1)-.5)*.83,y+size*.03*math.sin(i*2)) for i in range(count)]
-    for i,(a,b) in enumerate(zip(vertices, vertices[1:])):
+    for a,b in zip(vertices, vertices[1:]):
         arrow(cmd,a,b,"#7393a2",max(1.4,size*.009))
-        travel = (time*(.6+style["travel"])+i*.31)%1
-        travel = lerp(travel, travel*travel*(3-2*travel), style["object_ease"])
-        circle(cmd,lerp(a[0],b[0],travel),lerp(a[1],b[1],travel),size*.022,"#f6cf9e")
+    progress = min(1, time / (1.12 - style["travel"] * .26)) * (count - 1)
+    segment = min(count - 2, int(progress))
+    travel = progress - segment
+    travel = lerp(travel, travel*travel*(3-2*travel), style["object_ease"])
     for i,(a,b) in enumerate(vertices):
         reveal = min(1,max(0,(time + .18 - i*.12)/max(.1,style["reveal"]*.48)))
         if reveal <= 0:
@@ -274,6 +329,8 @@ def relation(cmd,asset,x,y,size,time,scene,style,theme):
         r *= 1+style["stretch"]*.10*math.sin(time*math.tau+i)
         circle(cmd,a,b,r,"#446878" if i%2==0 else "#659185","#e2b991",2)
         text(cmd,a,b+r+size*.07,safe_label(labels[i],18),max(7,min(14,size*.037)),ink(theme))
+    a,b = vertices[segment:segment+2]
+    circle(cmd,lerp(a[0],b[0],travel),lerp(a[1],b[1],travel),size*.022,theme["accent"],"#fff0cc",1)
 
 
 def cinematic_commands(plan, scene, seconds):
@@ -281,11 +338,15 @@ def cinematic_commands(plan, scene, seconds):
     scene_graph=scene["graph"]
     u=max(0,min(1,seconds/scene["duration"]))
     style=scene_style(scene,plan)
+    asset_names = {actor["asset"] for actor in scene_graph["actors"]}
+    cue = ACTION_CUES.get(scene.get("intent"), r"transfers?|flows?|moves?|travels?|orbits?|splits?|changes?")
+    emphasis = style["reveal"] if "tree" in asset_names else style["process"]
+    action = action_progress(scene, seconds, re.compile(rf"\b(?:{cue})\b", re.I), emphasis)
     cx,cy,zoom,_=interpolate(scene_graph["camera"],u)
     camera_scale = .55+style["camera"]*2.3
     zoom = 1+(zoom-1)*camera_scale
     camera_shift=-w*cx*camera_scale
-    world=world_transform(scene_graph,u)
+    world=world_transform(scene_graph,u,action)
     theme=plan["theme"]
     commands=[]
     lighting=scene_graph["lighting"]
@@ -317,30 +378,32 @@ def cinematic_commands(plan, scene, seconds):
         elif asset=="explorer":
             start=actor["keyframes"][0]["x"]
             displacement=(nx-start)*w*zoom
+            demonstrator = actor.get("role") == "demonstrator"
+            reverse = actor["keyframes"][-1]["x"] < start
+            if demonstrator and actor["motion"] in {"walk", "run"}:
+                distance, reverse = guide_distance(actor["keyframes"], action)
+                displacement = distance*w*zoom
             explorer(commands,x,y,size/158,seconds,actor["motion"],displacement,
-                     style,theme,actor["keyframes"][-1]["x"]<start)
+                     style,theme,reverse,action if demonstrator else None)
         elif asset == "size_filter":
             subject_w = min(w*.72, h*.94, size*1.42)
             framing = (style["framing"]-.47)*w*.32
             fitted_x = min(w-subject_w*.55, max(subject_w*.55, x+framing))
-            speech = scene.get("speech", [])
-            spoken_end = speech[-1]["end"]-scene["start"] if speech else scene["duration"]
-            size_filter(commands, fitted_x, y, subject_w, min(1, seconds/max(.3, spoken_end)), scene, style)
+            small_time = action_progress(scene, seconds, PASS, style["process"])
+            large_time = action_progress(scene, seconds, BLOCK, style["process"])
+            size_filter(commands, fitted_x, y, subject_w, action, scene, style, small_time, large_time)
         elif asset in {"tree","terrain","flow","diagram","orbit","compare"}:
             subject_w=min(w*.55,size*1.37,h*.62)
             offset=(style["framing"]-.47)*w*.35
             x=min(w-subject_w*.55, max(subject_w*.55, x+offset))
             y=min(h*.84-subject_w*.47,max(h*.18+subject_w*.53,y))
             reveal=1 if actor.get("mask")!="progressive" or scene["ordinal"]>1 else min(1,.4+u*4)
-            speech=scene.get("speech",[])
-            spoken_end=speech[-1]["end"]-scene["start"] if speech else scene["duration"]
-            beat_time=min(1,seconds/max(.3,spoken_end))
             if asset == "tree":
-                tree(commands,x,y,subject_w,beat_time,scene,style,theme,reveal)
+                tree(commands,x,y,subject_w,action,scene,style,theme,reveal)
             elif asset == "terrain":
-                terrain(commands,x,y,subject_w,beat_time,scene,style,theme)
+                terrain(commands,x,y,subject_w,action,scene,style,theme)
             else:
-                relation(commands,asset,x,y,subject_w,beat_time,scene,style,theme)
+                relation(commands,asset,x,y,subject_w,action,scene,style,theme)
         elif asset=="particle_field":
             for i in range(round(5+style["particles"]*26)):
                 px=(i*.173*w+(u*35+camera_shift)*d)%w
@@ -361,11 +424,13 @@ def cinematic_commands(plan, scene, seconds):
     return commands
 
 
-def size_filter(cmd, x, y, size, time, scene, style):
+def size_filter(cmd, x, y, size, time, scene, style, small_time=None, large_time=None):
     semantic = scene.get("diagram", {}).get("semantic", {})
     phase = semantic.get("filter_phase", "setup")
-    time = min(1, time / (1.10 - style["process"] * .22))
-    small, large = filter_positions(phase, time, semantic.get("small_crossed", False), semantic.get("large_stopped", False))
+    small, _ = filter_positions(phase, time if small_time is None else small_time,
+                                semantic.get("small_crossed", False), semantic.get("large_stopped", False))
+    _, large = filter_positions(phase, time if large_time is None else large_time,
+                                semantic.get("small_crossed", False), semantic.get("large_stopped", False))
     a, b = y - size * .115, y + size * .14
     pore = size * PORE_RADIUS
     half = size * BARRIER_HALF_WIDTH
@@ -419,7 +484,8 @@ def graph_checks(scene, plan):
     last=world_transform(graph,1)
     moving = [actor["id"] for actor in graph["actors"] if first[actor["id"]] != last[actor["id"]]]
     checks={"world_actors":list(first),"keyframed_actors": moving,
-            "camera_moves": interpolate(graph["camera"],0)!=interpolate(graph["camera"],1),
+            "camera_moves": any(interpolate(graph["camera"], frame["t"]) != interpolate(graph["camera"], 0)
+                                for frame in graph["camera"][1:]),
             "persistent_actor_ids":len(first)==len(graph["actors"])}
     if any(actor["motion"]=="walk" for actor in graph["actors"]):
         style=scene_style(scene,plan)
@@ -435,4 +501,4 @@ def fingerprint(plan, scene, frames, quality, renderer):
 
     keep={key:plan[key] for key in ("schema","title","aspect","theme","fps","duration","focus")}
     previous = plan["scenes"][scene["ordinal"]-2] if scene.get("graph") and scene["ordinal"]>1 else None
-    return sha256(json.dumps([3,keep,scene,previous,frames,quality,renderer],sort_keys=True).encode()).hexdigest()[:20]
+    return sha256(json.dumps([4,keep,scene,previous,frames,quality,renderer],sort_keys=True).encode()).hexdigest()[:20]

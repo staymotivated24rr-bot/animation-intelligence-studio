@@ -31,7 +31,7 @@ export async function dashboard() {
         <img class="hero-art" src="/static/backtracking.svg" alt="">
         <div class="hero-content">
           <h2>Generate an<br>explainer</h2>
-          <p>Build a storyboard and see the first eight seconds before you render the full lesson.</p>
+          <p>Turn a script into a full video or inspect a storyboard first.</p>
           ${link('#generator', 'Open generator', 'arrow', 'primary')}
         </div>
       </section>

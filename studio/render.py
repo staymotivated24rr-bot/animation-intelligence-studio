@@ -193,10 +193,12 @@ def test_cinematic_candidate(candidate, progress):
     asset = {"scientific_visualisation":"terrain", "object_motion":"flow", "object_easing":"flow",
              "shape_transformation":"flow"}.get(family,"tree")
     intent = "choose" if family=="character_movement" else "condense" if asset=="terrain" else "return"
-    schema=build_stage(asset,intent,1)
     semantic={"from":0,"to":2} if asset=="terrain" else {"labels":["Inlet","Outlet"]} if asset=="flow" else {
         "route":["dead","left","junction","right"]
     }
+    schema=build_stage(asset,intent,1,route=semantic.get("route"))
+    if family == "scene_transition":
+        schema["transition"] = "dissolve"
     scene={"title":item.label,"chapter":"Capability test","ordinal":2,"start":1.5,"duration":1.5,"frames":45,
            "narration":"","diagram":{"kind":"object","semantic":semantic},"graph":schema,"controls":DEFAULTS.copy()}
     before={**deepcopy(scene),"ordinal":1,"title":"Capability baseline","start":0}
@@ -448,7 +450,7 @@ def produce_scene(key, ordinal, progress):
     if plan["schema"]==2 and master:
         narrated=output.with_suffix(".narrated.mp4")
         run_media("ffmpeg",["-v","error","-y","-i",working,"-ss",f"{scene['start']:.7f}","-i",master,
-                             "-c:v","copy","-c:a","aac","-t",f"{frames/plan['fps']:.7f}",narrated])
+                             "-c:v","copy","-c:a","aac","-af","apad","-t",f"{frames/plan['fps']:.7f}",narrated])
         narrated.replace(output)
         working.unlink(missing_ok=True)
     else:
@@ -513,12 +515,12 @@ def produce(key, kind, progress):
         audio, status = narration(plan, selected, directory, options["narration"])
     output = directory / f"{kind}.mp4"
     temporary = output.with_suffix(".working.mp4")
-    audio_args = ["-i", audio, "-c:a", "aac", "-b:a", "128k"] if audio else []
+    audio_args = ["-i", audio, "-c:a", "aac", "-b:a", "128k", "-af", "apad"] if audio else []
     run_media("ffmpeg", ["-v", "error", "-y", "-f", "concat", "-safe", "1", "-i", playlist,
                          *audio_args, "-c:v", "copy", "-t",f"{limit/plan['fps']:.7f}",
                          "-movflags", "+faststart", temporary], timeout=240)
     progress(.91, "Checking rendered output")
-    evaluation = inspect_video(temporary, plan, limit/plan["fps"])
+    evaluation = inspect_video(temporary, plan, limit/plan["fps"], expect_audio=audio is not None)
     evaluation.update({"semantic": semantics(plan), "narration": status, "renderers": adapters,
                        "fallback": "Manim verification unavailable. Used verified native renderer." if fallback else None})
     if reviews:

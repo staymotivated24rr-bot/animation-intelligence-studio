@@ -299,6 +299,7 @@ const formActions = {
     if (scriptFile?.size) {
       if (payload.script.trim() || scriptFile.size > 48000) throw new Error('Choose a single script source up to 12,000 characters.');
       payload.script = await scriptFile.text();
+      if (!payload.topic.trim()) payload.topic = scriptFile.name.replace(/\.(txt|md)$/i,'').slice(0,180);
     }
     const source = data.get('storyboard').trim();
     if (source) {
@@ -336,6 +337,9 @@ const formActions = {
       generation = await api('/generations/document',{method:'POST',body:form});
     } else {
       generation = await request('/generations',payload);
+    }
+    if (data.get('production_action') === 'render') {
+      await request(`/generations/${generation.id}/render`);
     }
     go(`#generator/${generation.id}`);
   },
@@ -397,7 +401,9 @@ document.addEventListener('submit', async (event) => {
   const button = event.submitter || form.querySelector('button');
   button.disabled = true;
   try {
-    await run(form,new FormData(form));
+    const data = new FormData(form);
+    if (button?.name) data.set(button.name, button.value);
+    await run(form,data);
   } catch (error) {
     toast(error.message,true);
   } finally {
