@@ -3,6 +3,8 @@ import math
 import cv2
 import numpy as np
 
+from .tracking import motion_evidence, separate_motion
+
 from .hardware import cpu_threads
 
 WIDTH = 320
@@ -193,11 +195,18 @@ def extract_motion(video, start, end, folder, reader=None):
             vector = np.median(flow[moving], axis=0) if activity else np.zeros(2)
             transform = None
             residual = None
+            layers = None
+            luma_change = round(float(np.mean(cv2.absdiff(previous, gray))) / 255, 4)
             if points is not None and len(points) >= 4:
                 new, status, _ = cv2.calcOpticalFlowPyrLK(previous, gray, points, None)
-                back, back_status, _ = cv2.calcOpticalFlowPyrLK(gray, previous, new, None)
-                reliable = ((status.ravel() > 0) & (back_status.ravel() > 0)
-                            & (np.linalg.norm(back.reshape(-1, 2) - points.reshape(-1, 2), axis=1) < 1.5))
+                reliable = np.zeros(len(points), dtype=bool)
+                if new is not None and status is not None:
+                    back, back_status, _ = cv2.calcOpticalFlowPyrLK(gray, previous, new, None)
+                    if back is not None and back_status is not None:
+                        reliable = ((status.ravel() > 0) & (back_status.ravel() > 0)
+                                    & (np.linalg.norm(back.reshape(-1, 2) - points.reshape(-1, 2), axis=1) < 1.5))
+                if new is None:
+                    new = points
                 before, after = points.reshape(-1, 2)[reliable], new.reshape(-1, 2)[reliable]
                 selected = [track for track, good in zip(tracked, reliable) if good]
                 for track, (x, y) in zip(selected, after):
@@ -215,6 +224,8 @@ def extract_motion(video, start, end, folder, reader=None):
                         }
                         predicted = cv2.transform(before[None], matrix)[0]
                         residual = round(float(np.median(np.linalg.norm(predicted-after, axis=1))), 3)
+                        if luma_change <= .13:
+                            layers = separate_motion(before, after, predicted, inliers, width, height, dt)
                 points = after.reshape(-1, 1, 2)
                 tracked = selected
             samples.append({
@@ -224,7 +235,7 @@ def extract_motion(video, start, end, folder, reader=None):
                 "speed": round(float(np.percentile(magnitudes, 90) / dt / width), 4),
                 "affine": transform, "residual_px": residual,
                 "global_support": round(support, 3), "local_regions": int(np.sum(regions > .08)),
-                "luma_change": round(float(np.mean(cv2.absdiff(previous, gray))) / 255, 4),
+                "luma_change": luma_change, "motion_layers": layers,
             })
             interval = (minimum_step if activity > .055 or residual and residual > 1.5
                         else max(minimum_step, .25 if activity > .018 else .65))
@@ -253,5 +264,6 @@ def extract_motion(video, start, end, folder, reader=None):
         "speed_p90": round(float(np.percentile(speeds, 90)), 4) if speeds else 0.0,
         "reliable_affine_samples": len(affine), "luma_peaks": cut_peaks,
         "temporal": temporal_pattern(samples, frames, affine) if frames else {},
+        "motion_evidence": motion_evidence(samples),
         "estimators": ["Farneback optical flow", "Forward-backward Lucas–Kanade", "RANSAC partial affine"],
     }

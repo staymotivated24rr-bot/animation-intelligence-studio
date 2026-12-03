@@ -123,6 +123,12 @@ export async function generator(key) {
           </div>
           ${input('Optional uploaded-audio scene boundaries in seconds','boundaries','placeholder="0, 6.2, 13.0, 19.4"')}
           </details>
+          <details><summary>Reference motion controls</summary>
+          <div class="fields three">
+            ${input('Character strength','character_strength','type="number" min="0" max="1" step=".05" placeholder="Use motion strength"')}
+            ${input('Camera strength','camera_strength','type="number" min="0" max="1" step=".05" placeholder="Use motion strength"')}
+            ${input('Transition strength','transition_strength','type="number" min="0" max="1" step=".05" placeholder="Use storytelling strength"')}
+          </div></details>
           <label class="small"><input name="narration" type="checkbox" checked> Generate local narration when an installed voice is available</label>
           <p class="footline">Review the storyboard before rendering. Approved reference techniques influence cinematic scenes.</p>
           <div class="actions"><button class="button primary">${icon('play')} Create storyboard</button></div>

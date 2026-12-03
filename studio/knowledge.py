@@ -49,6 +49,11 @@ def index_scene(ref, start, end, palette, layout, motion, transcript):
         observations.append({"level": "Estimate", "label": "Partial affine motion",
                              "value": f"{len(affines)} samples with ≥65% RANSAC inliers. Camera/object origin ambiguous."})
     temporal = motion.get("temporal", {})
+    split = motion.get("motion_evidence", {})
+    if split.get("local_runs"):
+        tags.append("camera-compensated motion")
+        observations.append({"level": "Estimate", "label": "Camera-compensated motion",
+                             "value": [run["range"] for run in split["local_runs"]]})
     if temporal.get("apparent_cycle"):
         period = temporal["apparent_cycle"]
         observations.append({"level": "Estimate", "label": "Repeated screen motion",
@@ -59,7 +64,7 @@ def index_scene(ref, start, end, palette, layout, motion, transcript):
     if transcript:
         observations.append({"level": "Measured", "label": "Transcript overlap",
                              "value": f"{len(transcript)} timestamped speech segments intersect this scene."})
-    text = " ".join([*ref["tags"].values(), *(LABEL_TERMS[tag] for tag in tags),
+    text = " ".join([*ref["tags"].values(), *(LABEL_TERMS.get(tag, tag) for tag in tags),
                      *(line["text"] for line in transcript)])
     text_vector = encode(text)
     visual_vector = [

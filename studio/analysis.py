@@ -181,7 +181,11 @@ def process_reference(key, progress):
     extracted = rows(
         "SELECT start,end,json_extract(observations,'$.palette') AS palette_json,"
         "json_extract(observations,'$.motion.speed_p90') AS speed,"
-        "json_extract(observations,'$.composition.luma_contrast') AS contrast FROM scenes WHERE ref=?",
+        "json_extract(observations,'$.composition.luma_contrast') AS contrast,"
+        "json_extract(observations,'$.composition.edge_density') AS edge_density,"
+        "json_extract(observations,'$.motion.motion_evidence.supported_samples') AS camera_support,"
+        "json_array_length(observations,'$.motion.motion_evidence.local_runs') AS residual_runs,"
+        "json_array_length(observations,'$.speech_visual_timing') AS speech_events FROM scenes WHERE ref=?",
         (key,),
     )
     palette_counts = Counter()
@@ -198,14 +202,21 @@ def process_reference(key, progress):
         "median_luma_contrast": round(float(np.median(
             [scene["contrast"] for scene in extracted]
         )), 2),
+        "evidence": {
+            "analyzed_windows": len(extracted),
+            "median_edge_density": round(float(np.median([scene["edge_density"] or 0 for scene in extracted])), 4),
+            "windows_with_broad_transform": sum((scene["camera_support"] or 0) > 0 for scene in extracted),
+            "local_residual_runs": sum(scene["residual_runs"] or 0 for scene in extracted),
+            "speech_event_pairs": sum(scene["speech_events"] or 0 for scene in extracted),
+        },
         "origin": {"name": ref["name"], "reference": key, "sha256": ref["hash"], "commit": PIN["commit"]},
         "status": "Measured palette and cut rhythm",
     }
-    write("INSERT OR IGNORE INTO styles VALUES(?,?,?,?)",
+    write("INSERT INTO styles VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
           (key, ref["name"].rsplit(".", 1)[0], dump(profile), now()))
     atomic_json(directory / "report.json", {"audio": audio,"scene_count":len(windows),
                                            "source_scene_count":len(beats),"batch_size":SCENE_BATCH_SIZE,
-                                           "upstream": PIN["commit"], "mode": "local"})
+                                           "upstream": PIN["commit"], "mode": "local", "video_profile": profile})
 
 
 def path_from(directory, target):

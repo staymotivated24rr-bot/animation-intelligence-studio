@@ -120,6 +120,9 @@ class GenerateInput(BaseModel):
     visual_strength: float = Field(default=.7, ge=0, le=1)
     motion_strength: float = Field(default=.7, ge=0, le=1)
     story_strength: float = Field(default=.7, ge=0, le=1)
+    character_strength: float | None = Field(default=None, ge=0, le=1)
+    camera_strength: float | None = Field(default=None, ge=0, le=1)
+    transition_strength: float | None = Field(default=None, ge=0, le=1)
     fps: Literal[24, 30, 60] = 30
     seed: int = Field(default=0, ge=0, le=2**31-1)
     planner: Literal["local", "local_model", "gemini"] = "local"
@@ -191,19 +194,29 @@ def conditioning(options, active):
     return list(dict.fromkeys(selected)) or sorted(sources), library
 
 
+def conditioning_strengths(options):
+    return {"visual": options.visual_strength, "motion": options.motion_strength, "story": options.story_strength,
+            "character": options.motion_strength if options.character_strength is None else options.character_strength,
+            "camera": options.motion_strength if options.camera_strength is None else options.camera_strength,
+            "transitions": options.story_strength if options.transition_strength is None else options.transition_strength}
+
+
 def condition_scene(scene, options, library, matches):
     controls = DEFAULTS.copy()
     trace = []
+    strengths = conditioning_strengths(options)
+    assets = {item["asset"] for item in scene["graph"]["actors"]}
     for family, entries in library.items():
         capability = FAMILIES[family]
-        channel = {"motion": options.motion_strength, "visual": options.visual_strength,
-                   "story": options.story_strength}[capability.channel]
+        override = {"character_movement": "character", "character_expression": "character",
+                    "camera_movement": "camera", "scene_transition": "transitions"}
+        channel = strengths[override.get(family, capability.channel)]
         if not channel:
             continue
-        assets = {item["asset"] for item in scene["graph"]["actors"]}
         if ((family == "scientific_visualisation" and "terrain" not in assets) or
             (family == "algorithm_animation" and "tree" not in assets and "diagram" not in assets) or
             (family == "character_movement" and not any(a["motion"]=="walk" for a in scene["graph"]["actors"])) or
+            (family == "object_easing" and not assets & {"flow", "compare", "diagram"}) or
             (family in {"object_motion","shape_transformation"} and not assets & {"orbit","flow","compare","diagram"}) or
             (family == "scene_transition" and scene["graph"]["transition"]=="cut")):
             continue
@@ -308,8 +321,7 @@ def storyboard(options, version=None, benchmark=None, approved_shots=None):
             step["motion"]["candidate"] for step in steps) else None,
         "retrieval": list(knowledge_matches.values()), "scenes": steps,
         "conditioning": {"reference_ids": references, "mode": options.reference_mode,
-                         "strengths": {"visual": options.visual_strength,"motion": options.motion_strength,
-                                       "story": options.story_strength}},
+                         "strengths": conditioning_strengths(options)},
         "seed": options.seed,
     }
 

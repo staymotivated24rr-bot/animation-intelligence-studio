@@ -291,6 +291,9 @@ const formActions = {
       motion_strength:Number(data.get('motion_strength')), story_strength:Number(data.get('story_strength')),
       planner:data.get('planner'), seed:Number(data.get('seed')), narration_speed:Number(data.get('narration_speed')),
     };
+    for (const field of ['character_strength','camera_strength','transition_strength']) {
+      if (data.get(field)) payload[field] = Number(data.get(field));
+    }
     const scriptFile = data.get('script_file');
     if (scriptFile?.size) {
       if (payload.script.trim() || scriptFile.size > 48000) throw new Error('Choose a single script source up to 12,000 characters.');

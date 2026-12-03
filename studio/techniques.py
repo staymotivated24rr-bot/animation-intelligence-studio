@@ -18,6 +18,7 @@ FAMILIES = {
     "character_movement": Technique("Stride rhythm", "stride", 1, .75, 1.35, "motion"),
     "character_expression": Technique("Expression hold", "expression", .35, .15, .85, "motion"),
     "object_motion": Technique("Object travel", "travel", .42, .2, .85, "motion"),
+    "object_easing": Technique("Object ease-in and settle", "object_ease", 0, 0, .85, "motion"),
     "camera_movement": Technique("Camera travel", "camera", .30, .15, .85, "motion"),
     "scene_transition": Technique("Transition softness", "transition", .34, .18, .82, "story"),
     "environment": Technique("Layer separation", "depth", .30, .12, .85, "visual"),
@@ -98,6 +99,20 @@ def observations(scene):
              "median_affine_residual_px": round(median(residual), 3) if residual else None,
              "sample_acceleration_range": [round(min(accelerations), 3), round(max(accelerations), 3)]},
             "Residual and directional flow can reflect moving shapes, occlusion or imperfect camera fit.")
+    for run in motion.get("motion_evidence", {}).get("local_runs", []):
+        points = run["samples"]
+        speeds = [point["speed"] for point in points]
+        if len(points) < 5 or run["range"][1] - run["range"][0] < .45:
+            continue
+        middle = max(speeds[1:-1])
+        shoulder = max(speeds[0], speeds[-1])
+        if middle <= .025 or shoulder >= middle * .78:
+            continue
+        add("object_easing", 1 - shoulder / middle, .64,
+            {"range": run["range"], "samples": run["sample_count"], "mid_speed": middle,
+             "boundary_speed": shoulder},
+            "A coherent local residual speeds up and settles. This supports an authored easing curve.")
+        break
     cycle = temporal.get("apparent_cycle")
     if cycle:
         add("character_movement", 1.45-cycle["seconds"]*.36, .45 + .30*cycle["correlation"],

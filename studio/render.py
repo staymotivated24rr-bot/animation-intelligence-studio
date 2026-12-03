@@ -188,7 +188,8 @@ def test_cinematic_candidate(candidate, progress):
     family = candidate["family"]
     spec = candidate["spec"]
     item = FAMILIES[family]
-    asset = {"scientific_visualisation":"terrain", "object_motion":"flow", "shape_transformation":"flow"}.get(family,"tree")
+    asset = {"scientific_visualisation":"terrain", "object_motion":"flow", "object_easing":"flow",
+             "shape_transformation":"flow"}.get(family,"tree")
     intent = "choose" if family=="character_movement" else "condense" if asset=="terrain" else "return"
     schema=build_stage(asset,intent,1)
     semantic={"from":0,"to":2} if asset=="terrain" else {"labels":["Inlet","Outlet"]} if asset=="flow" else {

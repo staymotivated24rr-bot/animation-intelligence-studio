@@ -126,6 +126,7 @@ async function reference(key) {
             ${audio.events?.length ? jsonView('Measured audio spans',audio.events) : ''}
             ${audio.transcript ? jsonView('Timestamped transcript',audio.transcript) : ''}
           </div>` : '<p class="muted">Analysis artifacts will appear after processing.</p>')}
+        ${ref.report?.video_profile ? panel('Video-level evidence',jsonView('Measured profile',ref.report.video_profile)) : ''}
       </div>
       <div class="stack">
         ${panel('Provenance',checkList({'Source':ref.source,'Usage rights':ref.rights,'Imported':date(ref.created)}) +
@@ -239,6 +240,7 @@ async function sceneDetail(key, isMotion) {
           'Horizontal direction':decimal(motion.direction[0],4),'Vertical direction':decimal(motion.direction[1],4),
           'Reliable affine estimates':motion.reliable_affine_samples}) +
           (motion.temporal ? jsonView('Temporal pattern estimates',motion.temporal) : '') +
+          (motion.motion_evidence ? jsonView('Camera and local motion evidence',motion.motion_evidence) : '') +
           jsonView('Sample observations',motion.samples) + jsonView('Analysis limits',obs.unsupported))}
         ${obs.transcript.length ? panel('Narration overlap',obs.transcript.map((line) =>
           `<p><span class="mono muted">${clock(line.start)}</span> ${escape(line.text)}</p>`).join('') +

@@ -51,6 +51,7 @@ def scene_style(scene, plan):
         "reveal": controls.get("reveal", .45), "geometry": controls.get("geometry", .35),
         "expression": controls.get("expression", .35), "particles": controls.get("particles", .24),
         "stretch": controls.get("stretch", .18),
+        "object_ease": controls.get("object_ease", 0),
     }
 
 
@@ -252,6 +253,7 @@ def relation(cmd,asset,x,y,size,time,scene,style,theme):
     for i,(a,b) in enumerate(zip(vertices, vertices[1:])):
         arrow(cmd,a,b,"#7393a2",max(1.4,size*.009))
         travel = (time*(.6+style["travel"])+i*.31)%1
+        travel = lerp(travel, travel*travel*(3-2*travel), style["object_ease"])
         circle(cmd,lerp(a[0],b[0],travel),lerp(a[1],b[1],travel),size*.022,"#f6cf9e")
     for i,(a,b) in enumerate(vertices):
         reveal = min(1,max(0,(time + .18 - i*.12)/max(.1,style["reveal"]*.48)))
