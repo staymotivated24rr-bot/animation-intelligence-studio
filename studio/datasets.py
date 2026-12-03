@@ -50,6 +50,8 @@ def gpu_status():
 
 
 def export_dataset(key, payload, progress):
+    if payload.get("training_rights_confirmed") is not True:
+        raise ValueError("Confirm training rights for the selected footage before exporting the dataset.")
     ids = payload["scenes"]
     if not 1 <= len(ids) <= 30:
         raise ValueError("Select up to 30 analyzed scenes.")
@@ -62,10 +64,11 @@ def export_dataset(key, payload, progress):
         raise ValueError("One of the requested scenes no longer exists.")
     references = sorted({scene["hash"] for scene in selected}, key=lambda value: hashlib.sha256(value.encode()).hexdigest())
     validation = set(references[:max(1, round(len(references)*.2))]) if len(references) >= 2 else set()
+    selected.sort(key=lambda scene: scene["hash"] in validation)
     folder = path(f"datasets/{key}")
     folder.mkdir(parents=True, exist_ok=True)
     package = folder / "dataset.working.zip"
-    manifest = []
+    manifest, duplicates, clip_hashes = [], [], set()
     try:
         with ZipFile(package, "w", ZIP_STORED) as archive:
             for index, scene in enumerate(selected):
@@ -76,6 +79,12 @@ def export_dataset(key, payload, progress):
                     run_media("ffmpeg", ["-v", "error", "-y", "-ss", scene["start"], "-i", path(scene["file"]),
                                          "-t", segment, "-vf", "scale=-2:480", "-an", "-c:v", "libx264",
                                          "-threads", 2, "-pix_fmt", "yuv420p", target])
+                    with target.open("rb") as clip:
+                        clip_hash = hashlib.file_digest(clip, "sha256").hexdigest()
+                    if clip_hash in clip_hashes:
+                        duplicates.append(scene["id"])
+                        continue
+                    clip_hashes.add(clip_hash)
                     split = "validation" if scene["hash"] in validation else "train"
                     file = f"{split}/{target.name}"
                     archive.write(target, file)
@@ -93,7 +102,8 @@ def export_dataset(key, payload, progress):
                     ]))
                     manifest.append({
                         "file": file, "split": split, "caption": caption, "scene": scene["id"],
-                        "sha256": scene["hash"], "source": scene["source"], "rights": scene["rights"],
+                        "sha256": scene["hash"], "clip_sha256": clip_hash,
+                        "source": scene["source"], "rights": scene["rights"],
                         "range": [scene["start"], scene["start"]+segment],
                         "caption_basis": {"speech":bool(speech),"approved_ai_keyframe_labels":bool(reviewed),
                                           "local_screen_motion":True},
@@ -102,7 +112,9 @@ def export_dataset(key, payload, progress):
                     })
                 finally:
                     target.unlink(missing_ok=True)
-            archive.writestr("manifest.json", dump({"clips": manifest, "split": "Grouped by original reference"}))
+            archive.writestr("manifest.json", dump({"clips": manifest, "split": "Grouped by original reference",
+                                                    "excluded_duplicate_scenes": duplicates,
+                                                    "training_rights_confirmed": True}))
         package.replace(folder / "dataset.zip")
     finally:
         package.unlink(missing_ok=True)

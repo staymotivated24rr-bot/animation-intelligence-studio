@@ -8,6 +8,7 @@ from urllib.error import URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
 from .concepts import BUILDERS
+from .mechanisms import FILTER_PHASES, filter_narrative
 from .scenegraph import Actor, Pose, Stage
 
 WORDS = re.compile(r"[\w-]+", re.UNICODE)
@@ -15,7 +16,7 @@ STOP = set("a an the then this that these those and or through while from into w
 TERRAIN = re.compile(r"\b(rain shadow|leeward|windward|mountains?|orographic|ridges?)\b", re.I)
 SEARCH = re.compile(r"\b(backtrack\w*|search tree|dead[ -]end|branch\w*|junction|choice point|maze)\b", re.I)
 RELATIONS = [
-    (r"\b(orbit\w*|revolv\w*|planet\w*|satellite\w*)\b", "orbit"),
+    (r"\b(orbit\w*|revolv\w*)\b", "orbit"),
     (r"\b(compares?|versus|contrast\w*|differ\w*|larger|smaller|increases?|decreases?|compares?)\b", "compare"),
     (r"\b(transfers?|flows?|moves?|push\w*|pull\w*|collect\w*|travel\w*|spread\w*|pass\w*|sends?)\b", "flow"),
     (r"\b(stages?|steps?|divide\w*|splits?|merg\w*|sort\w*|process\w*|build\w*|connect\w*|transform\w*|causes?|depends)\b", "diagram"),
@@ -69,16 +70,26 @@ def build_stage(asset, narrative, index, seed=0):
         actor("instrument", "instrument", .03, -.10, parent="guide", depth=1.18, size=.065),
         actor("atmosphere", "particle_field", .53, .5, layer="foreground", depth=1.42, size=1, motion="orbit"),
     ]
+    if asset == "size_filter":
+        actors = [actor("backdrop", "laboratory", .5, .5, layer="background", depth=.15, size=1),
+                  actor("subject", asset, .50, .54, size=.72, motion="reveal")]
     transition = "cut" if index == 0 else {"return":"wipe","arrival":"match", "condense":"dissolve",
                                          "descend":"morph"}.get(narrative,"dissolve")
     pan = -.042 if narrative == "return" else .036 + (seed % 5)*.002
-    return Stage(actors=actors, camera=[Pose(t=0,x=0,y=0,scale=1), Pose(t=1,x=pan,y=-.01,scale=1.06)],
+    camera = [Pose(t=0,x=0,y=0,scale=1), Pose(t=1,x=pan,y=-.01,scale=1.06)]
+    if asset == "size_filter":
+        camera = camera[:1]
+        transition = "cut"
+    return Stage(actors=actors, camera=camera,
                  lighting="twilight" if landscape == "starfield" else "dawn" if landscape != "laboratory"
                  else "laboratory", transition=transition).model_dump()
 
 
 def search_beat(text, last):
     text = text.casefold()
+    if re.search(r"\b(remember|takeaway|in summary|to sum up|the pattern)\b", text) or (
+            last == "goal" and re.search(r"\b(successful route|successful path)\b", text)):
+        return "recap", [last]
     if re.search(r"\b(backtrack\w*|return\w*|undo\w*|retrac\w*|rewind\w*)\b", text):
         if re.search(r"\b(goal|alternative|right|second|next branch|another branch)\b", text):
             return "return", ["dead", "junction", "right", "goal"] if "goal" in text else ["dead", "junction", "right"]
@@ -130,6 +141,9 @@ class LocalPlanner:
 
     def illustrate(self, script, title, concept):
         chunks = narrations(script)
+        filtering = filter_narrative(chunks)
+        if filtering:
+            return [self.filter_shot(chunk, beat, index) for index, (chunk, beat) in enumerate(zip(chunks, filtering))]
         document = title+" "+script
         branching = SEARCH.search(document) and (
             re.search(r"\b(backtrack\w*|maze|search tree)\b", document, re.I) or
@@ -139,7 +153,7 @@ class LocalPlanner:
             r"\b(wind\w*|rain\w*|leeward|moist\w*|air)\b", document, re.I
         ) else ""
         steps, previous, terrain = [], "junction", 0
-        general = next((kind for pattern, kind in RELATIONS if re.search(pattern, document, re.I)), None)
+        last_relation, relation_terms = None, set()
         for index, chunk in enumerate(chunks):
             phase = "establish"
             if domain == "tree":
@@ -157,13 +171,18 @@ class LocalPlanner:
                 asset = "diagram"
                 diagram = concept_frame(concept, index, len(chunks))
             else:
-                asset = next((kind for pattern, kind in RELATIONS if re.search(pattern, chunk, re.I)), general)
+                terms = {term.casefold() for term in labels(chunk, 12)}
+                asset = next((kind for pattern, kind in RELATIONS if re.search(pattern, chunk, re.I)), None)
+                if last_relation and terms & relation_terms and re.search(r"\b(same|then|continues?|again|circuit)\b", chunk, re.I):
+                    asset = last_relation
                 if not asset:
-                    raise ValueError("Local planning could not identify a supported concept or relationship. "
-                                     "Supply an explicit storyboard or configure a local planning model.")
+                    raise ValueError(f"Local planning could not identify a supported concept or relationship in beat {index+1}. "
+                                     "Name the actors and action, supply a storyboard, or choose a planning provider.")
+                last_relation, relation_terms = asset, terms
                 diagram = {"kind": "object", "mode": "translate", "semantic": {"labels": labels(chunk)}}
             titles = {"choose":"Commit to a branch","return":"Return to the choice","explore":"Try the alternative",
-                      "arrival":"Reach the goal","obstacle":"A branch ends","rise":"Air rises on the windward side",
+                      "arrival":"Reach the goal","obstacle":"A branch ends","recap":"Choose, test, undo",
+                      "rise":"Air rises on the windward side",
                       "condense":"Moisture condenses","descend":"Dry air descends"}
             scene_name = titles.get(phase) or ("The choice point" if asset == "tree" else
                          "Wind crosses a ridge" if asset == "terrain" else " ".join(labels(chunk, 6)).capitalize())
@@ -171,6 +190,14 @@ class LocalPlanner:
                           "graph": build_stage(asset, phase, index, self.seed), "intent": phase,
                           "terms": labels(chunk, 8), "weight": max(.5, len(words(chunk))/7)})
         return steps
+
+    def filter_shot(self, chunk, beat, index):
+        return {"title": FILTER_PHASES[beat.phase], "narration": chunk,
+                "diagram": {"kind": "object", "mode": "translate", "semantic": {"filter_phase": beat.phase,
+                            "small_crossed": beat.small_crossed, "large_stopped": beat.large_stopped}},
+                "graph": build_stage("size_filter", beat.phase, index, self.seed), "intent": beat.phase,
+                "terms": labels(chunk, 8), "weight": max(.5, len(words(chunk))/7),
+                "planning_evidence": {"mechanism": "size-selective barrier", "narration_matches": list(beat.evidence)}}
 
 
 SHOT_INSTRUCTION = (

@@ -1,3 +1,5 @@
+import re
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from .concepts import CONCEPTS
@@ -32,6 +34,9 @@ CINEMATIC = {
     "cinema-script": ("Script-to-video expedition",
                       "A search begins at the junction of a maze. Try the left branch first. "
                       "The path hits a dead end. Retrace it to the last choice. Take the right branch and find the goal."),
+    "cinema-filtration": ("Dialysis membrane cross-section",
+                          "A dialysis membrane has tiny pores. Smaller dissolved particles pass through the pores. "
+                          "Larger particles are blocked by the membrane. The size difference separates the mixture."),
 }
 
 
@@ -69,14 +74,19 @@ def rate(key, rating):
                          if item["start"] <= rating.seconds < item["start"] + item["duration"] + 1e-7)
             note = rating.note.lower()
             if scene.get("graph"):
+                camera_defect = (re.search(r"\b(camera|pan|zoom)\b", note) and
+                                 re.search(r"\b(abrupt|jerky|jerk|fast|jolt\w*|lurch\w*|shak\w*)\b", note))
                 fixes=[
                     (("slide","walk","foot"),"character_movement","stride",-.12),
-                    (("camera","pan","zoom"),"camera_movement","camera",-.12),
                     (("transition","abrupt","cut"),"scene_transition","transition",.15),
                     (("static","motion","move"),"object_motion","travel",.15),
                     (("layout","generic","composition"),"composition","framing",.08),
                 ]
-                chosen=next((idea for idea in fixes if any(word in note for word in idea[0])),None)
+                chosen = ((), "camera_movement", "camera", -.12) if camera_defect else next((
+                    idea for idea in fixes if any(word in note for word in idea[0])
+                ), None)
+                if not camera_defect and re.search(r"\b(camera|pan|zoom)\b", note):
+                    chosen = None
                 if chosen:
                     _,family,control,delta=chosen
                     previous=scene.get("controls",{}).get(control,DEFAULTS[control])
@@ -87,6 +97,7 @@ def rate(key, rating):
                             "schema":2,"feedback":key_feedback,"generation":key,"time":rating.seconds,
                             "scene_ordinal":scene["ordinal"],"note":rating.note.strip(),"references":refs,
                             "baseline_value":previous,"direction":1 if delta>0 else -1,
+                            "defect_class":"camera abruptness" if camera_defect else None,
                             "assessment":"Focused scene-control adjustment from reviewer feedback"
                         },connection,family)
             elif (scene["diagram"]["kind"] in {"graph", "architecture"}
@@ -112,7 +123,7 @@ def catalog():
         "runs": rows("SELECT id,version,preview,video,evaluation,created FROM generation "
                      "WHERE benchmark=? ORDER BY created DESC", (key,)),
     } for key, values in CONCEPTS.items()] + [{
-        "id":key,"title":title,"duration":16,"subject":"Cinematic","held_out":key=="cinema-script",
+        "id":key,"title":title,"duration":16,"subject":"Cinematic","held_out":key in {"cinema-script", "cinema-filtration"},
         "runs":rows("SELECT id,version,preview,video,evaluation,created FROM generation WHERE benchmark=? "
                     "ORDER BY created DESC",(key,)),
     } for key,(title,_) in CINEMATIC.items()]

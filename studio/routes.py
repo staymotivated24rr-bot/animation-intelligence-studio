@@ -2,7 +2,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
@@ -428,6 +428,7 @@ def backup():
 
 class DatasetRequest(BaseModel):
     scenes: list[str] = Field(min_length=1, max_length=30)
+    training_rights_confirmed: Literal[True]
 
 
 @api.post("/datasets")

@@ -51,3 +51,7 @@
 
 - Added multi-family reference learning, approved technique conditioning, executable scene graphs, a local semantic planner, scene editing and regeneration, measured narration, and seven cinematic benchmark scenarios. The detailed test history, renders and current limits are recorded in [PHASE_8_PROGRESS.md](PHASE_8_PROGRESS.md).
 - Added resumable long-reference batches, bounded learning and retrieval, native render caching, and an approval-gated semantic storyboard provider. The matched laptop measurements and Manim compatibility status are recorded in [HARDWARE_OPTIMIZATION.md](HARDWARE_OPTIMIZATION.md).
+
+## Phase 9 — Reference evidence and production review
+
+- Audited five specialist repositories, added camera-compensated evidence and bounded capability learning, and exercised a narrated filtration storyboard, a revised 68-second backtracking demonstration, three synthetic reference approvals and timestamped camera feedback. Actual render results, comparison paths and remaining scope are in [PHASE_9_PROGRESS.md](PHASE_9_PROGRESS.md).

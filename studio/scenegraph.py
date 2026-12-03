@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Asset = Literal["landscape", "mountains", "laboratory", "starfield", "trail", "explorer",
                 "tree", "terrain", "flow", "orbit", "compare", "diagram", "instrument",
-                "cloud", "particle_field", "marker", "grid", "machine", "building", "sphere"]
+                "cloud", "particle_field", "marker", "grid", "machine", "building", "sphere", "size_filter"]
 
 
 class Data(BaseModel):

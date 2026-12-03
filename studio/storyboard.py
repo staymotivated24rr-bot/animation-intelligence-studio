@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .concepts import BUILDERS, CONCEPTS
 from .drawing import DEFAULT_THEME
 from .knowledge import current_version, search_many
+from .mechanisms import FILTER_PHASES
 from .planning import LocalModelPlanner, LocalPlanner
 from .primitives import FOCUS_BASE
 from .scenegraph import Stage
@@ -46,8 +47,14 @@ class Diagram(BaseModel):
     @model_validator(mode="after")
     def check_diagram(self):
         if self.semantic:
-            if set(self.semantic) - {"route", "from", "to", "labels"}:
+            if set(self.semantic) - {"route", "from", "to", "labels", "filter_phase", "small_crossed", "large_stopped"}:
                 raise ValueError("Unknown semantic diagram field.")
+            if "filter_phase" in self.semantic and (not isinstance(self.semantic["filter_phase"], str)
+                                                    or self.semantic["filter_phase"] not in FILTER_PHASES):
+                raise ValueError("Invalid size-filter phase.")
+            if any(key in self.semantic and ("filter_phase" not in self.semantic or
+                   type(self.semantic[key]) is not bool) for key in ("small_crossed", "large_stopped")):
+                raise ValueError("Size-filter continuity fields must be booleans.")
             route = self.semantic.get("route", ["junction"])
             labels = self.semantic.get("labels", [])
             if not isinstance(route,list) or not 1<=len(route)<=20 or any(
@@ -123,6 +130,7 @@ class GenerateInput(BaseModel):
     character_strength: float | None = Field(default=None, ge=0, le=1)
     camera_strength: float | None = Field(default=None, ge=0, le=1)
     transition_strength: float | None = Field(default=None, ge=0, le=1)
+    review_iterations: int = Field(default=1, ge=0, le=2)
     fps: Literal[24, 30, 60] = 30
     seed: int = Field(default=0, ge=0, le=2**31-1)
     planner: Literal["local", "local_model", "gemini"] = "local"
@@ -213,9 +221,11 @@ def condition_scene(scene, options, library, matches):
         channel = strengths[override.get(family, capability.channel)]
         if not channel:
             continue
-        if ((family == "scientific_visualisation" and "terrain" not in assets) or
+        if ((family == "scientific_visualisation" and not assets & {"terrain", "size_filter"}) or
             (family == "algorithm_animation" and "tree" not in assets and "diagram" not in assets) or
             (family == "character_movement" and not any(a["motion"]=="walk" for a in scene["graph"]["actors"])) or
+            (family == "character_expression" and "explorer" not in assets) or
+            (family == "camera_movement" and len(scene["graph"]["camera"]) <= 1) or
             (family == "object_easing" and not assets & {"flow", "compare", "diagram"}) or
             (family in {"object_motion","shape_transformation"} and not assets & {"orbit","flow","compare","diagram"}) or
             (family == "scene_transition" and scene["graph"]["transition"]=="cut")):

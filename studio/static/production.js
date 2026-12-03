@@ -45,6 +45,7 @@ export async function training() {
         <p class="muted small">Export captioned clips for an external training workflow. Training and validation clips are grouped by original reference.</p>
         ${scenes.length ? select('Select up to 30 scenes','scenes',scenes.map((scene) =>
           [scene.id,`${scene.name} · Scene ${scene.idx+1} · ${clock(scene.start)}`]),null,'multiple required') : ''}
+        ${scenes.length ? '<label class="small"><input type="checkbox" name="training_rights" required> I have permission to use all selected footage for model training</label>' : ''}
         ${scenes.length ? `<div class="actions"><button class="button">${icon('download')} Prepare dataset ZIP</button></div>` : ''}
       </form><div class="rows">${datasets.map((dataset) => `<div class="row"><div class="grow"><strong>Captioned dataset</strong>
         <small>${escape(date(dataset.created))}</small></div>${status(dataset.status)}
@@ -119,6 +120,7 @@ export async function generator(key) {
               ['gemini','Gemini · approval required']],'local')}
             ${input('Composition seed','seed','type="number" min="0" max="2147483647"',0)}
             ${input('Narration speed','narration_speed','type="number" min=".65" max="1.3" step=".05"',1)}
+            ${input('Correction attempts per scene','review_iterations','type="number" min="0" max="2" step="1"',1)}
             <label class="field">Use recorded narration<input type="file" name="recording" accept=".wav,.mp3,.m4a,.ogg"></label>
           </div>
           ${input('Optional uploaded-audio scene boundaries in seconds','boundaries','placeholder="0, 6.2, 13.0, 19.4"')}
@@ -176,6 +178,8 @@ async function generation(key) {
         ${stage ? panel('Render checks',`<div class="stack">${stage.fallback ? `<p class="alert info">${escape(stage.fallback)}</p>` : ''}
           ${checkList(stage.checks)}<p class="muted small">${escape(stage.narration)}</p>
           ${stage.semantic ? jsonView('Semantic evaluation',stage.semantic) : ''}
+          ${(stage.scene_reviews || []).filter(review=>review.baseline.flags.length).map(review=>
+            jsonView(`Scene ${review.baseline.scene} review · ${review.selected}`,review)).join('')}
           ${jsonView('Frame measurements', stage)}</div>`) : ''}
         ${run.video ? panel('Rate this animation',scoreForm(run)) : ''}
         ${run.ratings.length ? panel('Saved feedback',run.ratings.map((rating) => `
@@ -198,6 +202,7 @@ async function generation(key) {
               <button class="button">Save revision</button>
             </form></details>
             ${scene.techniques?.length ? jsonView('Applied technique evidence',scene.techniques) : ''}
+            ${scene.planning_evidence ? jsonView('Narration evidence',scene.planning_evidence) : ''}
             </div></div>`).join('')}</div>
           ${jsonView('Motion, camera and timing data',plan.scenes)}`)}
         ${plan.retrieval.length ? panel('Reference matches',plan.retrieval.map((match) => `

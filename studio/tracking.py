@@ -1,6 +1,24 @@
 """Separate broadly supported screen transforms from coherent local flow."""
 
+import cv2
 import numpy as np
+
+
+def seed_points(gray):
+    """Limit strong textures in one part of the image from taking all track slots."""
+    height, width = gray.shape
+    points = []
+    for row in range(3):
+        y0, y1 = row*height//3, (row+1)*height//3
+        for column in range(4):
+            x0, x1 = column*width//4, (column+1)*width//4
+            region = gray[y0:y1, x0:x1]
+            if min(region.shape) < 7:
+                continue
+            corners = cv2.goodFeaturesToTrack(region, 3, .012, 7)
+            if corners is not None:
+                points.append(corners + np.array([x0, y0], dtype=np.float32))
+    return np.concatenate(points) if points else None
 
 
 def separate_motion(before, after, predicted, inliers, width, height, interval):
@@ -14,7 +32,7 @@ def separate_motion(before, after, predicted, inliers, width, height, interval):
     residual = after - predicted
     lengths = np.linalg.norm(residual, axis=1)
     tolerance = max(1.75, float(np.median(lengths[support])) * 3)
-    local = np.flatnonzero((lengths > tolerance) & ~support)
+    local = np.flatnonzero(lengths > tolerance)
     result = {"background_points": int(support.sum()), "background_tiles": len(tiles), "local": None}
     if len(local) < 3:
         return result

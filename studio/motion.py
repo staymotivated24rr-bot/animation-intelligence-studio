@@ -3,7 +3,7 @@ import math
 import cv2
 import numpy as np
 
-from .tracking import motion_evidence, separate_motion
+from .tracking import motion_evidence, seed_points, separate_motion
 
 from .hardware import cpu_threads
 
@@ -240,7 +240,7 @@ def extract_motion(video, start, end, folder, reader=None):
             interval = (minimum_step if activity > .055 or residual and residual > 1.5
                         else max(minimum_step, .25 if activity > .018 else .65))
         if points is None or len(points) < 8:
-            points = cv2.goodFeaturesToTrack(gray, 24, 0.01, 7)
+            points = seed_points(gray)
             tracked = []
             if points is not None:
                 for x, y in points.reshape(-1, 2):

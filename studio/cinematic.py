@@ -4,11 +4,12 @@ import math
 from hashlib import sha256
 
 from .drawing import CANVASES, arrow, lerp, transparent_color
+from .mechanisms import BARRIER_HALF_WIDTH, LARGE_RADIUS, PORE_RADIUS, SMALL_RADIUS, filter_positions
 from .primitives import character, easing, gait
 
 CATALOG = ("landscape", "mountains", "laboratory", "starfield", "trail", "explorer", "tree",
            "terrain", "flow", "orbit", "compare", "diagram", "instrument", "cloud",
-           "particle_field", "marker", "grid", "machine", "building", "sphere")
+           "particle_field", "marker", "grid", "machine", "building", "sphere", "size_filter")
 CAPTION_FAMILIES = {"tree": ("Junction", "Left branch", "Dead end", "Right branch", "Goal")}
 
 
@@ -40,6 +41,13 @@ def world_transform(graph, time):
 
 def safe_label(label, length=28):
     return " ".join(str(label).split())[:length]
+
+
+def caption_title(scene, width):
+    fitted = scene.get("fitted_title")
+    if fitted:
+        return fitted["text"], fitted["size"]
+    return safe_label(scene["title"], 62 if width > 600 else 43), min(25, width * .032)
 
 
 def scene_style(scene, plan):
@@ -182,6 +190,9 @@ def tree(cmd,x,y,size,time,scene,style,theme,reveal=1):
     for n in range(i):
         if route[n] in positions and route[n+1] in positions:
             line(cmd,positions[route[n]],positions[route[n+1]],"#fbc985",max(2,size*.011))
+    if scene.get("intent") == "recap" and route[-1] == "goal":
+        line(cmd, positions["junction"], positions["right"], "#fbc985", max(2, size*.011))
+        line(cmd, positions["right"], positions["goal"], "#fbc985", max(2, size*.011))
     if a != b:
         arrow(cmd,a,position,"#f5c384",max(2,size*.014))
     circle(cmd,*position,max(4,size*.038),"#f7d7a3","#fff0cc",3)
@@ -308,6 +319,13 @@ def cinematic_commands(plan, scene, seconds):
             displacement=(nx-start)*w*zoom
             explorer(commands,x,y,size/158,seconds,actor["motion"],displacement,
                      style,theme,actor["keyframes"][-1]["x"]<start)
+        elif asset == "size_filter":
+            subject_w = min(w*.72, h*.94, size*1.42)
+            framing = (style["framing"]-.47)*w*.32
+            fitted_x = min(w-subject_w*.55, max(subject_w*.55, x+framing))
+            speech = scene.get("speech", [])
+            spoken_end = speech[-1]["end"]-scene["start"] if speech else scene["duration"]
+            size_filter(commands, fitted_x, y, subject_w, min(1, seconds/max(.3, spoken_end)), scene, style)
         elif asset in {"tree","terrain","flow","diagram","orbit","compare"}:
             subject_w=min(w*.55,size*1.37,h*.62)
             offset=(style["framing"]-.47)*w*.35
@@ -337,10 +355,41 @@ def cinematic_commands(plan, scene, seconds):
     safe = min(w,h)*.046
     box(commands,safe*.65,safe*.65,w-safe*1.3,max(46,h*.13),8,"#162632")
     text(commands,safe*1.3,safe*1.25,safe_label(plan["title"].upper(),40),min(11,w*.026),"#b7c3bb","left")
-    text(commands,safe*1.3,safe*1.98,safe_label(scene["title"],62 if w>600 else 43),min(25,w*.032),
-         "#f6e7d3","left")
+    caption, caption_size = caption_title(scene, w)
+    text(commands,safe*1.3,safe*1.98,caption,caption_size,"#f6e7d3","left")
     text(commands,w-safe*1.15,safe*1.25,f"{scene['ordinal']:02d}",min(12,w*.028),"#dbb695","right")
     return commands
+
+
+def size_filter(cmd, x, y, size, time, scene, style):
+    semantic = scene.get("diagram", {}).get("semantic", {})
+    phase = semantic.get("filter_phase", "setup")
+    time = min(1, time / (1.10 - style["process"] * .22))
+    small, large = filter_positions(phase, time, semantic.get("small_crossed", False), semantic.get("large_stopped", False))
+    a, b = y - size * .115, y + size * .14
+    pore = size * PORE_RADIUS
+    half = size * BARRIER_HALF_WIDTH
+    top, bottom = y - size * .245, y + size * .265
+    box(cmd, x - size*.49, top, size*.98, bottom-top, size*.048, "#152f39", "#719892", 2)
+    box(cmd, x + half, top + 2, size*.46, bottom-top-4, size*.04, "#25434a")
+    line(cmd, (x-size*.45, (a+b)/2), (x+size*.45, (a+b)/2), "#365d60", 1)
+    for head, tail in ((top, a-pore), (a+pore, b-pore), (b+pore, bottom)):
+        box(cmd, x-half, head, 2*half, tail-head, 2, "#a99a7b", "#eed5a4", 1)
+    small_x, large_x = x + small*size, x + large*size
+    circle(cmd, small_x, a, size*SMALL_RADIUS, "#85d9c2", "#d4f4df", 1.5)
+    circle(cmd, large_x, b, size*LARGE_RADIUS, "#d48f54", "#ffe7bd", 2)
+    circle(cmd, large_x, b, size*.020, "#804d32")
+    if phase == "setup":
+        end = a - pore + 2*pore*time
+        line(cmd, (x + half*1.8, a-pore), (x + half*1.8, end), "#aef2d9", 2.5)
+    elif phase == "separate" and semantic.get("small_crossed") and semantic.get("large_stopped"):
+        length = size*.15*time
+        line(cmd, (small_x-length/2,a+size*.06), (small_x+length/2,a+size*.06), "#aef2d9", 2.5)
+        line(cmd, (large_x-length/2,b+size*.10), (large_x+length/2,b+size*.10), "#ffe7bd", 2.5)
+    label_size = max(8, min(15, size*.049))
+    text(cmd, x, top-size*.09, "Porous barrier", label_size, "#f6e7d3")
+    text(cmd, x-size*.27, bottom+size*.09, "Feed", label_size, "#c2d5ca")
+    text(cmd, x+size*.27, bottom+size*.09, "Passed through", label_size, "#c2d5ca")
 
 
 def rotate_commands(commands, x, y, angle):

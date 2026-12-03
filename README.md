@@ -1,5 +1,7 @@
 # Animation Intelligence Studio
 
+[Phase 9 progress](PHASE_9_PROGRESS.md) records the latest results. The [integration audit](REPOSITORY_INTEGRATION_AUDIT.md) covers evaluated upstream projects and model feasibility.
+
 Animation Intelligence Studio is an independent, loopback-only workspace for analyzing reference footage and rendering educational animations. Economy Mode stores and processes media on your machine.
 
 ## Start on Windows

@@ -188,6 +188,8 @@ def test_cinematic_candidate(candidate, progress):
     family = candidate["family"]
     spec = candidate["spec"]
     item = FAMILIES[family]
+    if family == "camera_movement" and candidate["evidence"].get("defect_class") == "camera abruptness":
+        return test_camera_feedback(candidate, item, progress)
     asset = {"scientific_visualisation":"terrain", "object_motion":"flow", "object_easing":"flow",
              "shape_transformation":"flow"}.get(family,"tree")
     intent = "choose" if family=="character_movement" else "condense" if asset=="terrain" else "return"
@@ -235,6 +237,40 @@ def test_cinematic_candidate(candidate, progress):
                        "video":relative(directory/"candidate.mp4"),"changed_sample_frames":sum(changes)})
     write("UPDATE candidates SET status=?,result=? WHERE id=? AND status='proposed'",
           ("tested" if result["passed"] else "failed",dump(result),candidate["id"]))
+
+
+def test_camera_feedback(candidate, capability, progress):
+    from .critique import camera_peak_speed, scene_review
+
+    evidence, spec = candidate["evidence"], candidate["spec"]
+    run = one("SELECT storyboard FROM generation WHERE id=?", (evidence["generation"],))
+    plan = run["storyboard"] if run else None
+    scene = plan["scenes"][evidence["scene_ordinal"]-1] if plan else None
+    result = {"passed": False, "checks": {"original camera scene exists": bool(scene and scene.get("graph"))}}
+    if result["checks"]["original camera scene exists"]:
+        frames = min(scene["frames"], plan["fps"] * 3)
+        revised = {**scene, "controls": {**scene.get("controls", {}), capability.control: spec["value"]}}
+        speeds = [camera_peak_speed(plan, shot, frames) for shot in (scene, revised)]
+        result["camera_peak_transform_per_second"] = {"baseline": round(speeds[0], 5), "candidate": round(speeds[1], 5)}
+        result["checks"].update({"bounded reviewed control": capability.low <= spec["value"] <= capability.high,
+                                 "peak camera transform speed reduced": speeds[0] > .002 and speeds[1] < speeds[0] * .95})
+        if all(result["checks"].values()):
+            ensure_native(lambda *_: None)
+            directory = path(f"demos/{candidate['id']}")
+            directory.mkdir(parents=True, exist_ok=True)
+            for index, (label, shot) in enumerate((("baseline", scene), ("candidate", revised))):
+                output = directory / f"{label}.mp4"
+                temporary = output.with_suffix(".working.mp4")
+                render_cached(plan, shot, frames, 480, temporary, "native",
+                              lambda value: progress(.1 + (index+value)*.4, f"Testing {label} camera motion"))
+                temporary.replace(output)
+                measure = scene_review(output, plan, shot, frames, 480)
+                result[f"{label}_render"] = measure
+                result["checks"][f"{label} samples decode"] = measure["requested_samples"] == measure["decoded_samples"]
+                result["baseline" if index == 0 else "video"] = relative(output)
+            result["passed"] = all(result["checks"].values())
+    write("UPDATE candidates SET status=?,result=? WHERE id=? AND status='proposed'",
+          ("tested" if result["passed"] else "failed", dump(result), candidate["id"]))
 
 
 def timestamp(seconds):
@@ -321,7 +357,8 @@ def export_source(directory, plan):
         source.writestr("storyboard.json", dump(plan))
         source.writestr("requirements.txt", "pillow>=11\nimageio-ffmpeg>=0.6\n")
         source.writestr("studio/__init__.py", "")
-        for file in ("native.py", "drawing.py", "cinematic.py", "primitives.py", "manim_worker.py", "standalone.py"):
+        for file in ("native.py", "drawing.py", "cinematic.py", "primitives.py", "manim_worker.py", "standalone.py",
+                     "hardware.py", "mechanisms.py"):
             source.write(ROOT/"studio"/file, f"studio/{file}")
         if plan.get("schema")==2:
             from .vector_export import svg_frame
@@ -365,6 +402,28 @@ def prune_clip_cache(directory, keep, budget=1024**3):
         if file!=keep:
             file.unlink(missing_ok=True)
             total-=size
+
+
+def render_review(plan, scene, output, frames, quality, iterations, materialize):
+    from .critique import accept_fit, fitted_title, scene_review
+
+    baseline = scene_review(output, plan, scene, frames, quality)
+    result = {"baseline": baseline, "baseline_clip": relative(output), "attempts": [], "selected": "baseline"}
+    if baseline["title"]["overflow"] == 0:
+        return scene, output, result
+    for attempt in range(iterations):
+        layout = baseline["title"].copy()
+        layout["available"] *= 1 - .05 * attempt
+        proposal = {**scene, "fitted_title": fitted_title(layout)}
+        edited = materialize(proposal)
+        measured = scene_review(edited, plan, proposal, frames, quality)
+        passed = accept_fit(baseline, measured)
+        result["attempts"].append({"correction": "Fit shot title within safe area", "accepted": passed,
+                                   "clip": relative(edited), "measurement": measured})
+        if passed:
+            result["selected"] = "corrected"
+            return proposal, edited, result
+    return scene, output, result
 
 
 def produce_scene(key, ordinal, progress):
@@ -420,21 +479,31 @@ def produce(key, kind, progress):
         remaining -= frames
     directory = path(f"renders/{key}/{kind}")
     directory.mkdir(parents=True, exist_ok=True)
-    outputs, adapters = [], []
+    outputs, adapters, reviews = [], [], []
     fallback = options["renderer"] in {"auto", "mixed"} and not renderer_status("manim")["available"]
     progress(.04, "Compiling storyboard")
     for index, (scene, frames) in enumerate(selected):
         renderer = choose_renderer(options, scene)
         if renderer == "native":
             ensure_native(lambda *_: None)
-        tag = fingerprint(plan,scene,frames,quality,renderer) if scene.get("graph") else renderer
-        output = directory / f"clip-{index:02}-{tag}.mp4"
-        if not output.exists():
-            temporary = output.with_suffix(".working.mp4")
-            progress(.08+.72*index/len(selected), f"Rendering scene {index+1} with {renderer}")
-            render_cached(plan, scene, frames, quality, temporary, renderer,
-                          lambda v: progress(.08+.72*(index+v)/len(selected), f"Rendering scene {index+1} with {renderer}"))
-            temporary.replace(output)
+        def materialize(shot):
+            tag = fingerprint(plan, shot, frames, quality, renderer) if shot.get("graph") else renderer
+            file = directory / f"clip-{index:02}-{tag}.mp4"
+            if not file.exists():
+                temporary = file.with_suffix(".working.mp4")
+                render_cached(plan, shot, frames, quality, temporary, renderer,
+                              lambda v: progress(.08+.72*(index+v)/len(selected), f"Rendering scene {index+1} with {renderer}"))
+                temporary.replace(file)
+            return file
+
+        progress(.08+.72*index/len(selected), f"Rendering scene {index+1} with {renderer}")
+        output = materialize(scene)
+        if scene.get("graph") and renderer == "native" and (iterations := options.get("review_iterations", 0)):
+            progress(.08+.72*(index+1)/len(selected), f"Reviewing rendered scene {index+1}")
+            scene, output, assessment = render_review(plan, scene, output, frames, quality, iterations, materialize)
+            plan["scenes"][index] = scene
+            selected[index] = (scene, frames)
+            reviews.append(assessment)
         outputs.append(f"file '{output.name}'")
         adapters.append(renderer)
     playlist = directory / "clips.txt"
@@ -452,6 +521,8 @@ def produce(key, kind, progress):
     evaluation = inspect_video(temporary, plan, limit/plan["fps"])
     evaluation.update({"semantic": semantics(plan), "narration": status, "renderers": adapters,
                        "fallback": "Manim verification unavailable. Used verified native renderer." if fallback else None})
+    if reviews:
+        evaluation["scene_reviews"] = reviews
     if plan.get("alignment"):
         evaluation["alignment"] = plan["alignment"]
     if not all(evaluation["checks"].values()):
@@ -472,4 +543,5 @@ def produce(key, kind, progress):
     (directory / "subtitles.srt").write_text("\n".join(subtitles), encoding="utf-8")
     atomic_json(directory / "storyboard.json", plan)
     export_source(directory, plan)
-    write("UPDATE generation SET video=?,evaluation=? WHERE id=?", (relative(output), dump(evaluation), key))
+    write("UPDATE generation SET video=?,evaluation=?,storyboard=? WHERE id=?",
+          (relative(output), dump(evaluation), dump(plan), key))

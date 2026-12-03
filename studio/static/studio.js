@@ -290,6 +290,7 @@ const formActions = {
       fps:Number(data.get('fps')), visual_strength:Number(data.get('visual_strength')),
       motion_strength:Number(data.get('motion_strength')), story_strength:Number(data.get('story_strength')),
       planner:data.get('planner'), seed:Number(data.get('seed')), narration_speed:Number(data.get('narration_speed')),
+      review_iterations:Number(data.get('review_iterations')),
     };
     for (const field of ['character_strength','camera_strength','transition_strength']) {
       if (data.get(field)) payload[field] = Number(data.get(field));
@@ -364,7 +365,7 @@ const formActions = {
   },
   compare: (form,data) => go(`#benchmarks?concept=${form.dataset.key}&a=${data.get('a')}&b=${data.get('b')}`),
   dataset: async (_form,data) => {
-    await request('/datasets',{scenes:data.getAll('scenes')});
+    await request('/datasets',{scenes:data.getAll('scenes'),training_rights_confirmed:data.has('training_rights')});
     toast('Dataset preparation queued.');
     await render();
   },

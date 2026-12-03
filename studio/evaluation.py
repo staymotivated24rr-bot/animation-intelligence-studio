@@ -2,6 +2,8 @@ import cv2
 import numpy as np
 
 from .drawing import CANVASES, drawing
+from .mechanisms import (BARRIER_HALF_WIDTH, LARGE_RADIUS, PORE_RADIUS, SMALL_RADIUS, filter_narrative,
+                         filter_positions)
 from .media import probe
 from .motion import open_cpu_capture
 from .native import font
@@ -12,12 +14,18 @@ def semantics(storyboard):
     drawings = [scene["diagram"] for scene in storyboard["scenes"]]
     concept = storyboard["concept"]
     if storyboard.get("schema")==2:
+        phases = [diagram.get("semantic", {}).get("filter_phase") for diagram in drawings]
+        if any(phases):
+            return filter_semantics(storyboard, phases)
         routes=[diagram.get("semantic",{}).get("route") for diagram in drawings]
         if routes and all(routes):
             edges={frozenset(edge) for edge in [("junction","left"),("left","dead"),("junction","right"),("right","goal")]}
             checks={"routes follow consecutive tree edges":all(
                 a==b or frozenset((a,b)) in edges for route in routes for a,b in zip(route,route[1:]))}
             checks["adjacent scenes share traversal state"]=all(a[-1]==b[0] for a,b in zip(routes,routes[1:]))
+            if any(scene.get("intent") == "recap" for scene in storyboard["scenes"]):
+                checks["recaps preserve traversal state"] = all(
+                    len(set(route)) == 1 for route, scene in zip(routes, storyboard["scenes"]) if scene.get("intent") == "recap")
             return {"status":"Passed route checks" if all(checks.values()) else "Review needed","checks":checks,
                     "scope":"Illustrated route only; narration accuracy requires review."}
         return {"status":"Human review needed","checks":{}}
@@ -59,6 +67,32 @@ def semantics(storyboard):
             for previous, item in zip(drawings, drawings[1:])
         )
     return {"status": "Passed" if checks and all(checks.values()) else "Review needed", "checks": checks}
+
+
+def filter_semantics(storyboard, phases):
+    states = [scene["diagram"].get("semantic", {}) for scene in storyboard["scenes"]]
+    try:
+        expected = filter_narrative([scene["narration"] for scene in storyboard["scenes"]])
+    except ValueError:
+        expected = None
+    checks = {
+        "shot order follows narrated actions": bool(expected) and phases == [beat.phase for beat in expected],
+        "particles retain previous outcomes": bool(expected) and all(
+            state.get("small_crossed", False) == beat.small_crossed and
+            state.get("large_stopped", False) == beat.large_stopped for state, beat in zip(states, expected)),
+        "diagram and stage both use the filter": all(
+            any(actor["asset"] == "size_filter" for actor in scene.get("graph", {}).get("actors", []))
+            for scene in storyboard["scenes"]),
+        "pore admits only the smaller particle": SMALL_RADIUS < PORE_RADIUS < LARGE_RADIUS,
+        "larger particle remains upstream": all(
+            filter_positions(phase, t)[1] + LARGE_RADIUS <= -BARRIER_HALF_WIDTH + 1e-8
+            for phase in phases for t in (0, .25, .5, .75, 1)),
+        "smaller particle exits in pass scenes": all(
+            filter_positions(phase, 1)[0] - SMALL_RADIUS > BARRIER_HALF_WIDTH
+            for phase in phases if phase in {"pass", "separate"}),
+    }
+    return {"status": "Passed mechanism checks" if all(checks.values()) else "Review needed", "checks": checks,
+            "scope": "Size exclusion and narrated event order. Material-specific claims remain for review."}
 
 
 def inspect_video(file, plan, expected_seconds):

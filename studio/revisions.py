@@ -43,6 +43,7 @@ def revise(generation, ordinal, change):
         scene["graph"]=change.graph.model_dump()
     if change.title:
         scene["title"]=change.title
+        scene.pop("fitted_title",None)
     if scene.get("graph"):
         scene["camera"]=scene["graph"]["camera"]
         scene["transition"]=scene["graph"]["transition"]
