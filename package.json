@@ -1,0 +1,9 @@
+{
+  "name": "animation-intelligence-studio-tools",
+  "version": "1.0.0",
+  "private": true,
+  "optionalDependencies": {
+    "@ffprobe-installer/win32-x64": "5.1.0",
+    "@ffprobe-installer/linux-x64": "5.2.0"
+  }
+}

@@ -1,0 +1,104 @@
+import cv2
+import numpy as np
+
+from .drawing import CANVASES, drawing
+from .media import probe
+from .native import font
+from .primitives import FOCUS_BASE, run_checks
+
+
+def semantics(storyboard):
+    drawings = [scene["diagram"] for scene in storyboard["scenes"]]
+    concept = storyboard["concept"]
+    if storyboard["source"] != "Checked local concept trace":
+        return {"status": "Human review needed", "checks": {}}
+    final = drawings[-1]
+    checks = {}
+    if concept == "backtracking":
+        checks["starts at root"] = drawings[0]["path"] == ["A"]
+        checks["dead end unwinds one level at a time"] = (
+            drawings[2]["path"] == ["A", "B", "D"] and drawings[3]["path"] == ["A", "B"]
+            and drawings[4]["path"] == ["A"]
+        )
+        checks["successful path connects to goal"] = final["path"] == ["A", "C", "G"]
+    elif concept == "merge-sort":
+        checks["merges sorted halves"] = final["arrays"][:2] == [[2, 7], [1, 5]]
+        checks["output is sorted and keeps all input values"] = final["arrays"][-1] == [1, 2, 5, 7]
+    elif concept == "morphology":
+        erosion, source, dilation = [np.array(matrix) for matrix in final["grids"]]
+        cross = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=np.uint8)
+        checks["erosion matches binary cross"] = bool(np.array_equal(
+            erosion, cv2.erode(source.astype(np.uint8), cross, borderType=cv2.BORDER_CONSTANT, borderValue=0)
+        ))
+        checks["dilation matches binary cross"] = bool(np.array_equal(
+            dilation, cv2.dilate(source.astype(np.uint8), cross, borderType=cv2.BORDER_CONSTANT, borderValue=0)
+        ))
+    elif concept == "automata":
+        checks["reachable subset transitions"] = final["rows"] == [
+            ["{q0}", "{q0}", "{q0, q1} *"], ["{q0, q1} *", "{q0}", "{q0, q1} *"]
+        ]
+    elif concept == "sdlc":
+        checks["covers all phases through maintenance"] = final["stages"] == [
+            "Plan", "Design", "Build", "Test", "Release", "Maintain"
+        ] and [item["selected"] for item in drawings] == list(range(6))
+    elif concept == "binary-search":
+        checks["ends with target at midpoint"] = final["arrays"][0][final["bounds"][1]] == 11
+        checks["search bounds monotonically shrink"] = all(
+            previous["bounds"][0] <= item["bounds"][0] <= item["bounds"][2] <= previous["bounds"][2]
+            for previous, item in zip(drawings, drawings[1:])
+        )
+    return {"status": "Passed" if checks and all(checks.values()) else "Review needed", "checks": checks}
+
+
+def inspect_video(file, plan, expected_seconds):
+    meta = probe(file)
+    cap = cv2.VideoCapture(str(file))
+    sampled, blank, differences, within_scene_jumps = 0, 0, [], []
+    cuts = {round(scene["start"]*plan["fps"]) for scene in plan["scenes"]}
+    aspect = (meta["width"], meta["height"])
+    previous = None
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            sampled += 1
+            small = cv2.resize(frame, (96, 54), interpolation=cv2.INTER_AREA)
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+            blank += int(float(np.std(gray)) < 2.0)
+            if previous is not None:
+                difference = float(np.mean(cv2.absdiff(gray, previous)))
+                differences.append(difference)
+                if difference > 12.0 and sampled-1 not in cuts:
+                    within_scene_jumps.append(round((sampled-1)/plan["fps"], 3))
+            previous = gray
+    finally:
+        cap.release()
+    expected_frames = round(expected_seconds * plan["fps"])
+    canvas_w, canvas_h = CANVASES[plan["aspect"]]
+    text = [item for scene in plan["scenes"] for item in drawing(plan, scene, 0) if item[0] == "text"]
+    onscreen = all(0 < x < canvas_w and 0 < y-size/2 < y+size/2 < canvas_h for _, x, y, _, size, _, _ in text)
+    sx, sy = aspect[0]/canvas_w, aspect[1]/canvas_h
+    clipped = []
+    for _, x, y, content, size, _, align in text:
+        anchor = {"left": "lm", "center": "mm", "right": "rm"}[align]
+        left, top, right, bottom = font(max(4, round(size*sx))).getbbox(content, anchor=anchor)
+        if x*sx+left < 0 or x*sx+right > aspect[0] or y*sy+top < 0 or y*sy+bottom > aspect[1]:
+            clipped.append(content)
+    checks = {
+        "duration within two frames": abs(meta["duration"]-expected_seconds) <= 2/plan["fps"],
+        "all expected frames decode": sampled == expected_frames,
+        "30 fps stream": abs(meta["fps"]-plan["fps"]) <= .05,
+        "no near-uniform frames": sampled > 0 and blank == 0,
+        "text anchors inside canvas": onscreen,
+    }
+    return {
+        "checks": checks, "frames_decoded": sampled, "blank_frames": blank, "fps": meta["fps"],
+        "duration": meta["duration"], "width": meta["width"], "height": meta["height"],
+        "native_text_bounds_warnings": list(dict.fromkeys(clipped)),
+        "within_scene_luma_jump_times": within_scene_jumps[:50],
+        "primitive_checks": run_checks(plan.get("focus", FOCUS_BASE)),
+        "continuity_mean_luma_change": round(float(np.mean(differences)), 4) if differences else None,
+        "continuity_p95_luma_change": round(float(np.percentile(differences, 95)), 4) if differences else None,
+        "review": "Typography bounds use native font metrics. Review perceptual motion and visual quality in playback.",
+    }

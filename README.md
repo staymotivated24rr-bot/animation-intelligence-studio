@@ -1,0 +1,95 @@
+# Animation Intelligence Studio
+
+Animation Intelligence Studio is an independent, loopback-only workspace for analyzing reference footage and rendering educational animations. Economy Mode stores and processes media on your machine.
+
+## Start on Windows
+
+Open PowerShell in this project folder and run the startup script.
+
+```powershell
+.\start.ps1
+```
+
+Open [Animation Intelligence Studio](http://127.0.0.1:8765/). Keep the terminal running and press **Ctrl+C** to stop. The first launch creates the Python environment, installs ordinary dependencies, checks out the pinned upstream if needed, and queues renderer verification. Python 3.13, Git, and either FFprobe on PATH or Node/npm on x64 are required. No provider key or model download is required.
+
+On WSL2 or Linux, use `bash start.sh` with a Linux Python 3.13 environment. Use a Linux checkout or recreate the platform-specific virtual environment, and choose a separate data directory for concurrently running Studio instances. WSL2 was installed on the verification workstation, which had only the Docker Desktop distribution registered.
+
+The Studio uses FFmpeg and FFprobe from PATH when available, with the imageio-ffmpeg wheel and pinned npm FFprobe binary as fallbacks. To specify binaries use `STUDIO_FFMPEG` and `STUDIO_FFPROBE`.
+
+### Manim setup
+
+Manim is the preferred renderer. Install it in a separate Python environment and run its demonstration in **Settings**.
+
+```powershell
+python -m venv .manim-venv
+.\.manim-venv\Scripts\python.exe -m pip install manim==0.22.1
+```
+
+On Linux, Manim may also require Cairo and Pango system packages. Set `STUDIO_MANIM_PYTHON` to use an environment at another path. The Studio marks an adapter available after a verification MP4 decodes and passes stream checks. **Auto** prefers verified Manim and uses the verified Pillow/FFmpeg vector renderer when necessary. **Mixed** uses Manim for diagrams and the native renderer for selected card and character scenes.
+
+Windows Application Control blocked native libraries required by ManimPango, OpenTimelineIO, and scikit-learn on the verification machine. This machine uses the native renderer, reference timeline JSON and NumPy clustering. OTIO and FCP XML are attempted when the upstream timeline adapter can load. WSL2 and a working Manim render remain unverified.
+
+## Reference to animation
+
+1. Open **Upload & import** to add MP4, MOV or WebM files. Record source and usage rights and optionally add subject, visual style and teaching-purpose categories. SHA-256 prevents duplicate ingestion.
+2. Follow processing in **Reference library** or **Training history**. Cancel or retry incomplete jobs. The worker saves scene boundaries, completed scene observations, and individual render clips as checkpoints.
+3. Open **Scene explorer** or **Motion analysis** to inspect keyframes, adaptive samples, optical flow, feature tracks, palette, composition and apparent affine changes. Observations distinguish measurements, estimates and inferences. **Style profiles** can combine reference-derived or user-supplied palettes.
+4. Use **Training centre** to compare a tested motion candidate with its baseline. Approval creates a new active knowledge version. **Training history** restores earlier library snapshots as new versions.
+5. Open **Video generator** to choose a lesson topic, enter a script, add a selectable-text PDF, or supply a storyboard JSON scene array. Set duration, style profiles, aspect ratio, narration language, and 480p, 720p or 1080p at 30 fps. Inspect the eight-second preview before requesting the full render.
+6. Export the MP4, SRT, storyboard JSON and Python source bundle. The bundle renders individual reusable clips from the same storyboard. On Windows the Studio can use an installed System.Speech voice. On Linux it uses eSpeak when installed. When a matching voice or workable scene timing is unavailable, the render includes captions and reports the reason.
+7. Score the finished animation and enter a timestamp as seconds or `mm:ss`. Feedback matching a supported timing rule creates a reviewable adjustment and a regression check. Other comments remain stored for review.
+
+The built-in traces cover backtracking search, merge sort, image erosion and dilation, NFA-to-DFA subset construction, the software development life cycle, and held-out binary search. Other topics start a planning scaffold in Economy Mode. Supply lesson text or diagram data for topic-specific teaching. PDF extraction uses a bounded excerpt from the first twelve pages. Scanned pages require text or OCR from another tool.
+
+### Benchmarks
+
+The fixtures fix scope, duration, renderer, resolution and frame rate. Create a run for each knowledge version you want to compare, render both, then choose the runs in **Benchmarks**. The Studio checks concept traces against expected results and records decoded frames, duration, blank frames, continuity statistics, and typography-bound warnings. Review playback for perceived quality, pacing and legibility.
+
+### Analysis and learning scope
+
+PySceneDetect identifies cuts and OpenCV computes adaptive motion samples, Farneback flow, Lucas–Kanade feature trajectories and RANSAC partial affine motion. The Studio reports detected motion windows, recurring screen motion, local palette and composition summaries, and available speech timestamps. Feature tracks may include background or moving-object points. Detailed pose, parallax, deformation, particle, mask and typography identification are limited. Compressed video does not contain the original rig, layer stack, or exact easing controls.
+
+The incremental engine compares an eligible motion example with existing scene vectors, derives parameters for a bounded, checked-in primitive, renders a baseline and candidate and runs implementation checks. Approval promotes that executable component into a versioned library. The process does not change neural-network weights.
+
+## Upstream integration
+
+The Studio clones [AndrewPopesku/video-reverse-engineering](https://github.com/AndrewPopesku/video-reverse-engineering) at `8edaff655aef9be77aea8b134f5929bf1bf3fd71`. Its README declares MIT. The pinned tree has no standalone license or copyright file. The application checks the pin and loads audited modules in `studio/upstream.py`.
+
+| Capability | Integration |
+| --- | --- |
+| Scenes and keyframes | Upstream PySceneDetect and OpenCV functions with decode and no-cut handling |
+| Audio extraction, stems and speech | Upstream FFmpeg, Demucs and faster-whisper hooks. Local RMS and onset measurements work without models. |
+| Timelines | Upstream OpenTimelineIO and FCP XML when available, with a portable Studio JSON timeline |
+| Visual, transcript and audio events | Upstream Gemini analysis functions through a capped, individually approved provider adapter |
+| Embeddings, search and grouping | Local text and scene features, upstream cosine search and K-means, deterministic NumPy clustering fallback |
+
+The upstream public function eagerly imports cloud and model packages and unconditionally calls Demucs. The Studio uses individual modules to keep the local path independent from those dependencies.
+
+### Optional providers
+
+- **faster-whisper**. Install `faster-whisper` into the analysis environment and set `STUDIO_WHISPER_MODEL` to an existing CTranslate2 model directory. The worker enables Hugging Face Hub offline mode for this stage.
+- **Demucs**. Install a compatible Demucs/PyTorch stack in the analysis environment and provide the htdemucs checkpoint in the Torch Hub cache. The verification setup did not have model weights for transcription or stem separation.
+- **Gemini**. Install `google-genai` and `python-dotenv` in the analysis environment and set `GEMINI_API_KEY` before launch. Request a quote from a processed reference, review the media scope and cost estimate, then approve that request. Billing depends on provider metering. [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-2.5-flash)
+- **Other adapters**. Cartesia, Motion Canvas, p5.js, D3.js, NetworkX, Mermaid, PlantUML and Blender are extension points and do not have implemented adapters in this release.
+
+## Backup, import and dataset preparation
+
+The default storage directory is `studio-data`. Set `STUDIO_DATA` to an absolute directory to open a separate workspace. Reference deletion removes original footage and direct extracts. Previously rendered movies and approved generalized components remain usable.
+
+Place a training ZIP in `imports` for startup scanning or add it through **Upload & import**. The importer checks archive paths, files and checksums, preserves source attachments and annotations, and recognizes compatible style palettes. The expected training ZIP was absent from the initial workspace.
+
+When the queue is idle, export a complete data ZIP from **Settings**. To restore it, start the Studio with a fresh `STUDIO_DATA` directory and import the ZIP. Restore validates checksums, preserves earlier jobs as history, and uses the receiving workspace's renderer verification.
+
+Training centre can export a captioned clip ZIP with timing, rights, provenance and per-reference training/validation grouping. One source yields a training split only. `studio/datasets.py` exposes NVIDIA GPU detection and a Python adapter contract for external dataset preparation, training, checkpointing and evaluation.
+
+## Architecture and verification
+
+FastAPI serves the static ES-module frontend and the local API at `/docs`. SQLite uses WAL mode and a persistent single worker. Worker jobs have wall-time limits and process-tree cancellation. On Windows the Studio uses Job Objects with memory caps when assignment is available. Reference media and imported text are treated as data. Candidate execution is restricted to parameterized, checked-in animation components.
+
+The storyboard model in `studio/storyboard.py` and drawing commands in `studio/drawing.py` are shared by both renderer adapters.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+The verification workspace includes a labeled synthetic calibration clip, its approved candidate, two comparison runs and a narrated backtracking explainer. See [PROGRESS.md](PROGRESS.md) for the verification record.

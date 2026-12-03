@@ -1,0 +1,11 @@
+.venv/
+.manim-venv/
+.studio-tools/
+node_modules/
+vendor/video-reverse-engineering/
+studio-data/
+__pycache__/
+.pytest_cache/
+.env
+imports/*
+!imports/.gitkeep

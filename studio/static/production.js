@@ -1,0 +1,246 @@
+import {
+  action, api, checkList, clock, date, decimal, empty, escape, heading, icon,
+  input, jobRow, jsonView, link, opts, panel, select, status, tags, url, video,
+} from './ui.js';
+
+export const ratings = [
+  ['clarity','Educational clarity',25], ['visual','Visual quality',20], ['smoothness','Animation smoothness',20],
+  ['movement','Character and object movement',10], ['transitions','Transitions',10],
+  ['narration','Narration synchronization',10], ['consistency','Visual consistency',5],
+];
+
+export async function training() {
+  const [candidates, jobs, scenes, datasets] = await Promise.all([
+    api('/candidates'),api('/jobs'),api('/scenes'),api('/datasets'),
+  ]);
+  const candidatesHTML = candidates.map((candidate) => {
+    const result = candidate.result;
+    const evidence = candidate.evidence;
+    const job = jobs.find((item) => item.target === candidate.id);
+    return `<article class="panel"><div class="tilehead"><div><h2>Subject focus</h2><p class="muted small">${escape(evidence.assessment || 'Technique proposal')}</p></div>
+      ${status(candidate.status,candidate.status === 'tested' ? 'Ready for review' : candidate.status)}</div>
+      <div class="stack">
+        <p>${escape(candidate.spec.description || 'Parameterized motion adjustment')}</p>
+        ${result?.video ? `<div class="split even">${video(result.baseline,'Studio-authored baseline')}${video(result.video,'Candidate demonstration')}</div>` :
+          job ? jobRow(job) : ''}
+        ${result?.checks ? `<div>${checkList(result.checks)}${jsonView('Render measurements',result.render)}</div>` : ''}
+        <div class="actions">
+          ${evidence.scene ? link(`#scenes/${evidence.scene}`,'Inspect reference scene','frames') : ''}
+          ${evidence.generation ? link(`#generator/${evidence.generation}`,'Open rated video','play') : ''}
+          ${candidate.status === 'tested' ? action('approve','Approve and version',candidate.id,'primary','check') : ''}
+          ${['tested','failed','proposed'].includes(candidate.status) ? action('reject','Reject',candidate.id,'ghost') : ''}
+        </div>
+        ${jsonView('Specification and provenance',{spec:candidate.spec,evidence})}
+      </div></article>`;
+  }).join('');
+  return heading('Training centre','Review motion-derived candidates, verify their demonstrations, and promote checked components.',
+    link('#history','Version history','history')) + `
+    <div class="stack">
+      ${candidatesHTML || panel('Technique candidates',empty('training','No candidates to review',
+        'A processed reference with usable motion can produce a focus-motion candidate.',link('#upload','Upload video','upload')))}
+      ${panel('Dataset preparation',`<form data-form="dataset">
+        <p class="muted small">Export captioned clips for an external training workflow. Training and validation clips are grouped by original reference.</p>
+        ${scenes.length ? select('Select up to 30 scenes','scenes',scenes.map((scene) =>
+          [scene.id,`${scene.name} · Scene ${scene.idx+1} · ${clock(scene.start)}`]),null,'multiple required') : ''}
+        ${scenes.length ? `<div class="actions"><button class="button">${icon('download')} Prepare dataset ZIP</button></div>` : ''}
+      </form><div class="rows">${datasets.map((dataset) => `<div class="row"><div class="grow"><strong>Captioned dataset</strong>
+        <small>${escape(date(dataset.created))}</small></div>${status(dataset.status)}
+        ${dataset.status === 'done' ? link(url(`datasets/${dataset.target}/dataset.zip`),'Download','download') :
+          `<small>${Math.round(dataset.progress*100)}%</small>`}</div>`).join('')}</div>`)}
+    </div>`;
+}
+
+export async function primitives(character = false) {
+  const [items, jobs] = await Promise.all([api('/primitives'),api('/jobs')]);
+  const grid = items.filter((item) => !character || item.category === 'Character').map((item) => {
+    const job = jobs.find((entry) => entry.target === item.id && entry.kind === 'demo');
+    const preferMode = job?.payload?.mode;
+    const preview = item.modes[preferMode] || item.preview;
+    return `<article class="tile stack"><div class="tilehead"><div><h3>${escape(item.title)}</h3><span class="small muted">${escape(item.category)}</span></div>
+      <span class="tag mono">v${escape(item.version.slice(0,8))}</span></div>
+      ${preview ? video(preview,preferMode || 'Primitive demonstration') : ''}
+      <p class="small muted">${escape(item.limits)}</p>
+      <form data-form="primitive" data-key="${escape(item.id)}">
+        ${item.parameters.mode ? select('Motion','mode',item.parameters.mode,preferMode) : ''}
+        <div class="actions"><button class="button">${icon('play')} Render demo</button></div>
+      </form>
+      ${job && job.status !== 'done' ? jobRow(job) : ''}
+      <div>${jsonView('Parameters and example',{parameters:item.parameters, example:item.example})}
+      ${jsonView('Version, tests and provenance',{version:item.version,renderers:item.renderers,tests:item.tests,provenance:item.provenance})}</div>
+    </article>`;
+  }).join('');
+  return heading(character ? 'Character & rig library' : 'Animation primitives',
+    character ? 'Preview the original side-view rig, its limb articulation, and planted foot contact.' :
+      'Inspect composable animation components, render demonstrations, and review parameters and provenance.') +
+    `<div class="cards ${character ? 'two' : ''}">${grid}</div>`;
+}
+
+export async function generator(key) {
+  if (key) return generation(key);
+  const [runs, profiles, settings] = await Promise.all([api('/generations'),api('/styles'),api('/settings')]);
+  const readyManim = settings.renderers.find((renderer) => renderer.renderer === 'manim')?.available;
+  return heading('Video generator','Create a lesson storyboard, inspect the eight-second preview, and export the finished animation.') + `
+    <div class="split">
+      <section class="panel"><h2>New animation</h2>
+        <form data-form="generate">
+          ${input('Topic','topic','maxlength="180" placeholder="Backtracking search"')}
+          <label class="field">Lesson script<textarea name="script" maxlength="12000" placeholder="Optional. Supply your own teaching beats, one per paragraph."></textarea></label>
+          <label class="field">PDF source<input type="file" name="document" accept=".pdf"></label>
+          <details><summary>Provide storyboard JSON</summary><label class="field">Scene array or exported storyboard<textarea name="storyboard" spellcheck="false"
+             placeholder='[{"title":"Follow the path","narration":"Visit each node.","diagram":{"kind":"card","text":"Visit each node"}}]'></textarea></label></details>
+          <div class="fields three">
+            ${input('Duration in seconds','duration','type="number" min="8" max="180" required',24)}
+            ${select('Learning level','level',['beginner','intermediate','advanced'],'beginner')}
+            ${select('Teaching mode','mode',['first principles','worked example','revision'],'first principles')}
+            ${select('Aspect ratio','aspect',[['16:9','16:9 · Landscape'],['9:16','9:16 · Portrait'],['1:1','1:1 · Square']],'16:9')}
+            ${select('Output quality','quality',[[480,'480p'],[720,'720p'],[1080,'1080p']],720)}
+            ${select('Renderer','renderer',[['auto','Auto · Manim preferred'],['native','Local vector renderer'],
+              ...(readyManim ? [['manim','Manim'],['mixed','Manim + local vector']] : [])],'auto')}
+          </div>
+          <div class="fields">
+            ${input('Narration language','language','required pattern="[a-z]{2,3}(-[A-Za-z]{2,8}){0,2}"', 'en-US')}
+            ${profiles.length ? select('Style profiles','styles',profiles.map((profile) => [profile.id,profile.name]),null,'multiple') : ''}
+          </div>
+          <label class="small"><input name="narration" type="checkbox" checked> Generate local narration when an installed voice is available</label>
+          <p class="footline">All outputs use 30 fps. The built-in traces cover six engineering lessons. Other topics can start from a supplied script, PDF, or storyboard.</p>
+          <div class="actions"><button class="button primary">${icon('play')} Generate eight-second preview</button></div>
+        </form>
+      </section>
+      ${panel('Render history', runs.length ? `<div class="rows">${runs.map((run) =>
+        `<a class="row" href="#generator/${escape(run.id)}"><span class="iconbox">${icon('play')}</span>
+          <span class="grow"><strong>${escape(run.title)}</strong><small>Knowledge v${run.version} · ${escape(date(run.created))}</small></span>
+          ${status(run.video ? 'done' : 'queued',run.video ? 'Rendered' : run.preview ? 'Preview' : 'Queued')}${icon('chevron')}</a>`).join('')}</div>` :
+        empty('play','No animations yet','Start with Backtracking search or one of your own lessons.'))}
+    </div>`;
+}
+
+function scoreForm(run) {
+  return `<form data-form="rate" data-key="${escape(run.id)}">
+    <div class="fields">${ratings.map(([key,label,weight]) =>
+      input(`${label} · ${weight}%`,key,'type="number" min="0" max="10" step=".5" required')).join('')}</div>
+    ${input('Feedback timestamp','seconds','placeholder="Optional · 00:14 or 14.0 seconds"')}
+    <label class="field">Notes<textarea name="note" maxlength="1800" placeholder="For example, the focus marker moves too abruptly at 3.5 seconds."></textarea></label>
+    <div class="actions"><button class="button primary">Save review</button></div>
+  </form>`;
+}
+
+async function generation(key) {
+  const run = await api(`/generations/${key}`);
+  const plan = run.storyboard;
+  const stage = run.video ? run.evaluation : run.preview_evaluation;
+  const prefix = `renders/${key}/render/`;
+  return heading(run.title,`${plan.duration} seconds · ${plan.aspect} · ${plan.quality}p · Knowledge v${run.version}`,
+    link(run.benchmark ? '#benchmarks' : '#generator',run.benchmark ? 'Benchmark centre' : 'New animation','chevron','ghost')) + `
+    <div class="split">
+      <div class="stack">
+        ${run.video ? video(run.video,'Full animation') : run.preview ? video(run.preview,'Eight-second preview') :
+          panel('Preview',empty('play','Preview in queue','Rendering progress appears below.'))}
+        ${run.preview && !run.video ? `<div class="actions">${action('render','Render full animation',key,'primary','play')}</div>` : ''}
+        ${run.video ? `<div class="actions">${link(url(run.video),'MP4','download','primary')}
+          ${link(url(prefix+'subtitles.srt'),'Subtitles','download')}${link(url(prefix+'storyboard.json'),'Storyboard JSON','download')}
+          ${link(url(prefix+'source.zip'),'Reusable source','download')}</div>` : ''}
+        ${run.jobs.length ? panel('Render jobs',run.jobs.map((job) => jobRow(job)).join('')) : ''}
+        ${stage ? panel('Render checks',`<div class="stack">${stage.fallback ? `<p class="alert info">${escape(stage.fallback)}</p>` : ''}
+          ${checkList(stage.checks)}<p class="muted small">${escape(stage.narration)}</p>
+          ${stage.semantic ? jsonView('Semantic evaluation',stage.semantic) : ''}
+          ${jsonView('Frame measurements', stage)}</div>`) : ''}
+        ${run.video ? panel('Rate this animation',scoreForm(run)) : ''}
+        ${run.ratings.length ? panel('Saved feedback',run.ratings.map((rating) => `
+          <div class="row"><div class="grow"><strong>${decimal(rating.score,1)} / 10</strong><small>${escape(rating.note || 'Weighted rating')}</small></div>
+          ${rating.seconds !== null ? `<span class="tag mono">${decimal(rating.seconds,2)}s</span>` : ''}</div>`).join('')) : ''}
+      </div>
+      <div class="stack">
+        ${plan.source === 'Topic planning scaffold' ? `<p class="alert">Topic scaffold. Add lesson text for concept-specific teaching content.</p>` : ''}
+        ${panel('Storyboard',`<p class="footline">${escape(plan.source)}${plan.learned_candidate ? ' · Approved motion candidate applied' : ''}</p>
+          <div class="rows">${plan.scenes.map((scene) => `<div class="row">
+            <span class="tag mono">${clock(scene.start)}</span><div class="grow"><strong>${escape(scene.title)}</strong><small>${escape(scene.narration)}</small>
+            <small class="mono">${escape(scene.diagram.kind)} · ${decimal(scene.duration,1)}s · ${escape(scene.transition)}</small></div></div>`).join('')}</div>
+          ${jsonView('Motion, camera and timing data',plan.scenes)}`)}
+        ${plan.retrieval.length ? panel('Reference matches',plan.retrieval.map((match) => `
+          <a class="row" href="#scenes/${escape(match.id)}"><img class="thumb" src="${url(match.image)}" alt="">
+            <div class="grow"><strong>Scene ${match.idx+1}</strong><small>${decimal(match.score)} similarity · ${clock(match.start)}</small></div>${icon('chevron')}</a>`).join('')) : ''}
+      </div>
+    </div>`;
+}
+
+export async function benchmarks(_key, params) {
+  const [catalog, versions] = await Promise.all([api('/benchmarks'),api('/versions')]);
+  const selected = params.get('concept') || 'backtracking';
+  const detail = catalog.find((item) => item.id === selected) || catalog[0];
+  const ready = detail.runs.filter((run) => run.video);
+  const first = ready.find((run) => run.id === params.get('a')) || ready[1] || ready[0];
+  const second = ready.find((run) => run.id === params.get('b')) || ready[0];
+  return heading('Benchmark centre','Compare reproducible lesson renders across knowledge versions using the same scope, duration, and renderer.') + `
+    <div class="stack">
+      <div class="cards">${catalog.map((item) => `<article class="tile">
+        <div class="tilehead"><h3>${escape(item.title)}</h3>${tags([item.subject])}</div>
+        <p class="small muted">${item.duration}s · ${item.runs.filter((run) => run.video).length} completed runs</p>
+        <div class="actions">${link(`#benchmarks?concept=${item.id}`,item.id === detail.id ? 'Selected' : 'Open benchmark','chevron',item.id === detail.id ? 'primary' : 'ghost')}</div>
+      </article>`).join('')}</div>
+      ${panel(detail.title,`<form data-form="benchmark" data-key="${detail.id}">
+        <div class="fields">${select('Knowledge version','version',versions.map((item) => [item.id,`v${item.id} · ${item.note}`]),versions[0]?.id)}</div>
+        <div class="actions"><button class="button primary">${icon('play')} Create benchmark preview</button></div>
+      </form><div class="rows">${detail.runs.map((run) => `<a class="row" href="#generator/${escape(run.id)}">
+        <span class="grow"><strong>Knowledge v${run.version}</strong><small>${escape(date(run.created))}</small></span>
+        ${status(run.video ? 'done' : 'queued',run.video ? 'Rendered' : 'Preview workflow')}${icon('chevron')}</a>`).join('')}</div>`)}
+      ${panel('Side-by-side comparison',ready.length >= 2 ? `<div class="stack">
+        <form data-form="compare" data-key="${detail.id}">
+          <div class="fields">${select('Left run','a',ready.map((run) => [run.id,`v${run.version} · ${run.id.slice(0,6)}`]),first.id)}
+            ${select('Right run','b',ready.map((run) => [run.id,`v${run.version} · ${run.id.slice(0,6)}`]),second.id)}</div>
+          <div class="actions"><button class="button">Compare selected runs</button>
+            ${action('play-comparison','Play both','','ghost','play')}${action('pause-comparison','Pause both','','ghost')}</div>
+        </form>
+        <div class="split even">${[first,second].map((run) =>
+          `<div>${video(run.video,`Knowledge v${run.version}`,'data-benchmark-video')}
+          ${checkList({'Semantic checks':run.evaluation?.semantic?.status,'Decoded frames':run.evaluation?.frames_decoded,
+            'Near-uniform frames':run.evaluation?.blank_frames,'Motion continuity p95':run.evaluation?.continuity_p95_luma_change})}
+          ${jsonView('Evaluation',run.evaluation)}</div>`).join('')}</div>
+      </div>` : empty('benchmark','Two renders are needed','Render the same benchmark against a previous version and the current version.'))}
+    </div>`;
+}
+
+export async function history() {
+  const [versions, jobs] = await Promise.all([api('/versions'),api('/jobs')]);
+  return heading('Training history','Trace approved knowledge versions, roll back the active library, and inspect job history.') + `
+    <div class="split">
+      ${panel('Knowledge versions',versions.map((version,i) => `<div class="row">
+        <span class="iconbox">${icon('history')}</span><div class="grow"><strong>v${version.id} · ${escape(version.note)}</strong>
+        <small>${escape(date(version.created))}${version.parent ? ` · Parent v${version.parent}` : ''}</small></div>
+        ${i === 0 ? status('done','Active') : action('restore-version','Restore',version.id,'ghost')}</div>`).join(''))}
+      ${panel('Worker activity',jobs.length ? jobs.map((job) => jobRow(job)).join('') : '<p class="muted">No jobs yet.</p>')}
+    </div>`;
+}
+
+export async function settings() {
+  const data = await api('/settings');
+  return heading('Settings','Inspect local tools, verify renderers, and manage provider and backup configuration.') + `
+    <div class="split">
+      <div class="stack">
+        ${panel('Economy Mode',`<p class="alert info">Active. Reference analysis and rendering stay on this machine by default.</p>
+          ${checkList({'Gemini':data.gemini ? 'Configured · approval required' : 'Not configured',
+            'Local Whisper':data.whisper ? 'Model directory configured' : 'Model directory unset',
+            'Cartesia': 'Adapter unavailable', 'Model weight training':'External adapter interface only'})}`)}
+        ${panel('Providers',`<p class="small muted">Set credentials as environment variables before starting the Studio. Gemini estimates are approved from the reference page.</p>
+          <div class="fact"><small>Gemini configuration</small><code>GEMINI_API_KEY</code>
+          <a class="link small" target="_blank" rel="noopener" href="${escape(data.gemini_price)}">Gemini API pricing</a></div>
+          <div class="fact"><small>Faster-whisper model directory</small><code>STUDIO_WHISPER_MODEL</code></div>
+          <div class="fact"><small>Manim environment interpreter</small><code>STUDIO_MANIM_PYTHON</code></div>`)}
+        ${panel('Local data',`<p class="muted small">Export the knowledge database and original media as a single ZIP when the processing queue is idle.</p>
+          <div class="actions">${action('backup','Export complete backup','','primary','download')}${link('#upload','Import ZIP','upload')}</div>
+          ${data.archive_scan.length ? jsonView('Startup import scan',data.archive_scan) : ''}`)}
+      </div>
+      <div class="stack">
+        ${panel('Renderer verification',data.renderers.map((renderer) => `<div class="fact">
+          <div class="tilehead"><strong>${renderer.renderer === 'manim' ? 'Manim · Preferred' : 'Local vector renderer'}</strong>
+          ${status(renderer.available ? 'available' : 'failed',renderer.available ? 'Verified' : 'Unavailable')}</div>
+          ${renderer.error ? `<p class="small muted">${escape(renderer.error)}</p>` : ''}
+          <div class="actions">${action('verify', 'Run demonstration',renderer.renderer,'ghost','play')}
+            ${renderer.demo ? link(url(renderer.demo),'View verification clip','play') : ''}</div>
+        </div>`).join('') + `<p class="footline">Additional adapters pending: ${escape(data.optional_renderers.join(', '))}.</p>`)}
+        ${panel('GPU and upstream',`<div class="fact"><small>Detected NVIDIA GPU</small>
+          <p>${escape(data.gpu.map((device) => `${device.name} · ${device.memory_mib} MiB`).join(', ') || 'No NVIDIA device reported.')}</p></div>
+          <div class="fact"><small>Audited analysis adapter</small><a href="https://github.com/AndrewPopesku/video-reverse-engineering" class="link" target="_blank" rel="noopener">video-reverse-engineering</a>
+          <p class="small mono">${escape(data.upstream.commit)}</p></div>`)}
+      </div>
+    </div>`;
+}
