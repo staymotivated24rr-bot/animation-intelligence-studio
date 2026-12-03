@@ -167,13 +167,15 @@ def learned_references(query, selected):
     for key in chosen:
         groups = {}
         for item in rows(
-            "SELECT json_extract(observations,'$.techniques') AS techniques FROM scenes WHERE ref=? "
+            "SELECT id, json_extract(observations,'$.techniques') AS techniques FROM scenes WHERE ref=? "
             "AND idx % MAX(1, (SELECT COALESCE(MAX(idx),0)/240 + 1 FROM scenes WHERE ref=?))=0 "
             "ORDER BY idx LIMIT 240", (key, key),
         ):
             for signal in json.loads(item["techniques"] or "[]"):
                 if signal["family"] in FAMILIES and signal["confidence"] >= .50:
-                    groups.setdefault(signal["family"], []).append(signal)
+                    # Older observations lack a reference ID. The indexed row owns the provenance.
+                    example = {**signal, "reference": key, "scene": item["id"]}
+                    groups.setdefault(signal["family"], []).append(example)
         for family, evidence in groups.items():
             spec = specification(family, median(item["spec"]["value"] for item in evidence))
             entry = {"id": f"measured:{key}:{family}", "spec": spec, "evidence": {

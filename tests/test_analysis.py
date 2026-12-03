@@ -70,3 +70,9 @@ def test_real_reference_analysis_and_resumption(tmp_path, monkeypatch):
     assert learned["theme"] != storyboard(options.model_copy(update={"reference_mode":"none"}))["theme"]
     traces = learned["scenes"][0]["techniques"]
     assert traces and all(item["source"] == "Indexed footage" and ref["id"] in item["reference_ids"] for item in traces)
+    for scene in store.rows("SELECT id, observations FROM scenes WHERE ref=?", (ref["id"],)):
+        observations = scene["observations"]
+        for technique in observations["techniques"]:
+            technique.pop("reference", None)
+        store.write("UPDATE scenes SET observations=? WHERE id=?", (store.dump(observations), scene["id"]))
+    assert storyboard(options) == learned
